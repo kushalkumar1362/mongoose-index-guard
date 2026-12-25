@@ -1,0 +1,225 @@
+# Design: mongoose-index-guard
+
+Status: approved on 25 December 2026. Work on 0.1.0 has not started yet.
+
+## 1. Why
+
+A query without an index feels fast on a laptop with 50 records and gets slow with real data. Usually
+nobody notices until users complain. This package finds the problem while the tests run.
+
+**For:** developers who use Mongoose and have tests that talk to a real MongoDB, for example with
+`mongodb-memory-server`.
+
+**Goals**
+
+- Working in five minutes from the README.
+- A message that says what is wrong and what to add.
+- Few false alarms. A tool that cries wolf gets removed.
+
+**Not goals:** running in production, a dashboard, adding indexes automatically, or replacing MongoDB's
+own performance tools.
+
+## 2. How it is used
+
+```ts
+import { indexGuard } from 'mongoose-index-guard';
+
+await mongoose.connect(uri, { monitorCommands: true });
+await Promise.all(Object.values(mongoose.models).map((model) => model.init())); // indexes are ready
+const guard = indexGuard(mongoose.connection, { ignore: ['settings'] });
+
+afterEach(() => guard.check()); // must run before the test data is cleaned up
+afterAll(() => guard.stop());
+```
+
+```
+1 query reads a whole collection:
+
+  users.find({ email: ? })
+  Add this index: userSchema.index({ email: 1 })
+```
+
+### Public API
+
+| Name                               | What it does                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------- |
+| `indexGuard(connection, options?)` | Starts listening. Throws if not connected or if `monitorCommands` is off. |
+| `options.ignore`                   | Collection names to leave alone. Default: none.                           |
+| `guard.check()`                    | Waits for open checks. Rejects with `MissingIndexError`, or resolves.     |
+| `guard.stop()`                     | Stops listening. Safe to call twice.                                      |
+| `MissingIndexError`                | Has `problems`: collection, command, field names, suggestion or `null`.   |
+
+`check()` always clears its list, so one bad test does not fail the next one.
+
+## 3. How it works
+
+```
+Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check() throws
+```
+
+1. **Listen** to `commandStarted` on `connection.getClient()`.
+2. **Filter.** Keep `find`, `count`, `distinct`, `aggregate`, `update`, `delete` and `findAndModify`. Skip
+   ignored collections and queries with an empty filter, because reading everything is what they ask for.
+3. **Explain** at once, without waiting for `check()`. Copy the command, remove the session fields, and
+   run `explain` with `queryPlanner`. That plans the query and does not run it.
+4. **Judge.** Search the whole winning plan. A `COLLSCAN` step is a problem. Skip `rejectedPlans`.
+5. **Suggest** an index: exact matches first, then sort fields, then ranges.
+6. **Report** each different problem once.
+
+### Files
+
+| File             | Job                                                    | Needs MongoDB to test |
+| ---------------- | ------------------------------------------------------ | --------------------- |
+| `src/index.ts`   | Public exports only                                    | no                    |
+| `src/guard.ts`   | Listen, keep track of open checks, `check()`, `stop()` | yes                   |
+| `src/command.ts` | Event to clean commands: filter, split, strip          | no                    |
+| `src/plan.ts`    | Find a whole-collection read in a plan                 | no                    |
+| `src/suggest.ts` | Filter and sort to an index, or `null`                 | no                    |
+| `src/message.ts` | Problems to readable text                              | no                    |
+
+### Index suggestions
+
+- Supported: plain values, `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, and sort.
+- Everything else, such as `$or`, `$regex` and `$where`: report the problem with no suggestion. No advice is
+  better than wrong advice.
+- Example: `find({ status: 'open', age: { $gt: 18 } }).sort({ createdAt: -1 })` gives
+  `{ status: 1, createdAt: -1, age: 1 }`.
+
+## 4. Tested facts
+
+Tried on 25 December 2026 with a throwaway script: MongoDB 8.2.1, Mongoose 9.13.6, Node 24.8.
+
+| Query                                    | Command sent    | Steps in the plan                 |
+| ---------------------------------------- | --------------- | --------------------------------- |
+| `findOne`, no index                      | `find`          | `LIMIT, COLLSCAN`                 |
+| `find`, with index                       | `find`          | `FETCH, IXSCAN`                   |
+| `findById`                               | `find`          | `EXPRESS_IXSCAN`                  |
+| `find()` with no filter                  | `find`          | `COLLSCAN`, so it must be skipped |
+| `countDocuments`, no index               | `aggregate`     | `GROUP, COLLSCAN`                 |
+| `distinct`, no index                     | `distinct`      | `COLLSCAN`                        |
+| `updateOne`, no index                    | `update`        | `UPDATE, COLLSCAN`                |
+| `deleteOne`, no index                    | `delete`        | `DELETE, COLLSCAN`                |
+| `findOneAndUpdate`, no index             | `findAndModify` | `UPDATE, COLLSCAN`                |
+| `$or` with only one side indexed         | `find`          | `SUBPLAN, COLLSCAN`               |
+| `populate`                               | a second `find` | `EXPRESS_IXSCAN`                  |
+| `$lookup`, joined field has no index     | `aggregate`     | `EQ_LOOKUP, FETCH, IXSCAN`        |
+| collection does not exist or was dropped | `find`          | `EOF`                             |
+
+What this taught us:
+
+1. **`bulkWrite` cannot be explained as one command:** "explained write batches must be of size 1". Split
+   `updates` and `deletes`, and explain each item alone.
+2. **`$lookup` hides its problem.** There is no `COLLSCAN`. The plan has `EQ_LOOKUP` with
+   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.2.0.
+3. **Cleanup can hide a problem.** After the collection is dropped, the plan is only `EOF`. That is why the
+   explain starts at once and `check()` must run before cleanup.
+4. **Our own `explain` also causes an event**, named `explain`. The list of allowed commands skips it.
+5. `connection.getClient().options.monitorCommands` tells if the setting is on.
+
+6. Mongoose 8.24.15 and 9.13.6 send the same commands and get the same plans. The Mongoose 8 run used a pool
+   with one connection.
+7. Queries in a transaction and on a time series collection can be explained.
+8. Only session fields must be removed. `writeConcern`, `readConcern` and `maxTimeMS` can stay.
+9. `$out` and `$merge` can be explained, and the explain plans them without running them.
+10. If the connection closes too early, `explain` fails with a driver error that has no `codeName`.
+
+Not tested yet: other MongoDB versions and Jest.
+
+## 5. What can go wrong
+
+| Case                                  | What we do                                                      |
+| ------------------------------------- | --------------------------------------------------------------- |
+| `monitorCommands` is off              | Throw at the start and show the line to add                     |
+| Indexes are still being built         | README shows `Model.init()` first                               |
+| `explain` fails                       | `check()` rejects with "could not check", never a silent pass   |
+| Plan is only `EOF`                    | Nothing to judge, so skip. README explains the cleanup order    |
+| A plan with steps we do not know      | Only `COLLSCAN` counts. Tests on several versions catch changes |
+| Tests run in parallel on a connection | A problem may show in the wrong test. README says so            |
+| `stop()` while checks are open        | Wait for them, so no work is left after the tests               |
+| Private data in a query               | Messages and errors have field names only                       |
+
+## 6. Decisions
+
+| Decision                                 | Why                                                                           |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| Listen to the driver                     | Sees every real query, also `populate`. Plugin hooks need one hook per method |
+| Not MongoDB's profiler                   | Needs database settings and cannot point to a test                            |
+| Judge the plan, not the time             | Time is meaningless with tiny test data. The plan is the same every run       |
+| Fail the test, not only warn             | Warnings get ignored                                                          |
+| Work with any test runner                | `check()` just rejects, so Vitest, Jest and `node:test` need no special code  |
+| Mongoose first, plain driver maybe later | The suggestion can be a line the developer pastes into the schema             |
+| TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
+
+**Similar tools:** an earlier search found one close package, which only shows warnings and was last
+published in 2020. A short npm search on 25 December 2026 found no other. The name `mongoose-index-guard`
+was free that day. Check both again before publishing.
+
+## 7. Tools
+
+Latest versions on 25 December 2026. Check again at the start.
+
+- Node 22 and 24 for development (24.11 or newer, `tsdown` needs it), pnpm, TypeScript 6.0, strict mode.
+- Vitest 5.1 and `mongodb-memory-server` 12.1.
+- `tsdown` 0.23 to build. ES modules with types.
+- Mongoose as peer dependency: `^8 || ^9`. Keep 8 only if its tests pass.
+- ESLint, Prettier, husky, commitlint, and GitHub Actions.
+- MIT license, with a `LICENSE` file.
+
+## 8. Testing
+
+- Unit tests for `command`, `plan`, `suggest` and `message`, using real plans saved from MongoDB.
+- Tests with a real MongoDB for `guard`: every row in section 4 and every row in section 5.
+- No false alarms: a group of queries with good indexes must all pass.
+- GitHub Actions: Node 22 and 24, Mongoose 8 and 9, and the two newest major MongoDB versions.
+- Before each release: `npm pack`, install the file in an empty project, and follow the README.
+
+## 9. Releases
+
+### 0.1.0: useful and small
+
+- `indexGuard`, `ignore`, `check`, `stop`, `MissingIndexError`.
+- All seven commands, with `bulkWrite` split into single items.
+- Index suggestions for simple queries.
+- README with the problem, a short recording, setup, options and known limits.
+
+Build order, each step with tests and working on its own:
+
+1. Project setup: TypeScript, Vitest, a temporary MongoDB, checks.
+2. `find` without an index makes `check()` fail.
+3. The errors and edge cases from section 5.
+4. Index suggestions and the final message.
+5. The other commands, `bulkWrite` and `ignore`.
+6. README, GitHub Actions, trial install, publish.
+
+**Done when** all tests pass, a trial install works from the README, and it has been tried on one real
+Mongoose project, with a note of what it found.
+
+### 0.2.0: fewer blind spots
+
+- Find `$lookup` that reads a whole collection.
+- Show the file and line that ran the query.
+- Allow one known query, not only a whole collection.
+- Fixes from what 0.1.0 users report.
+
+### 0.3.0: better advice
+
+- Warn when a sort has no index and happens in memory.
+- Say when an existing index could be extended, instead of adding one more.
+- Setup helpers for Vitest and Jest, if people find the setup hard.
+
+### 1.0.0: stable
+
+- The API has not changed for two releases, and it works in at least two real projects.
+- From here, breaking changes need a new major version.
+
+Versions follow semantic versioning. Each release has a `CHANGELOG.md` entry and a GitHub release.
+
+## 10. Future goals
+
+Ideas, not promises. Start one only when a user needs it.
+
+- Support for the plain MongoDB driver without Mongoose.
+- A report of indexes that no test uses.
+- A GitHub Action that comments on a pull request.
+- Finding many small queries that should be one (the "N+1" problem).
+- A page with a live example.
