@@ -1,0 +1,20 @@
+import mongoose, { Schema } from 'mongoose';
+import { expect, test } from 'vitest';
+import { connect } from './helpers.js';
+
+test('connects to a temporary MongoDB', async () => {
+  const connection = await connect('setup');
+  const User = connection.model('User', new Schema({ email: String }));
+
+  await User.create({ email: 'a@example.com' });
+
+  expect(await User.countDocuments()).toBe(1);
+
+  await connection.close();
+});
+
+test('uses the Mongoose version we asked for', () => {
+  const wanted = process.env.MONGOOSE ?? '9';
+
+  expect(mongoose.version.split('.')[0]).toBe(wanted);
+});

@@ -1,0 +1,61 @@
+{
+  "name": "mongoose-index-guard",
+  "version": "0.0.0",
+  "description": "Fails your tests when a MongoDB query has no index to use, and tells you which index to add.",
+  "keywords": [
+    "mongoose",
+    "mongodb",
+    "index",
+    "performance",
+    "testing",
+    "collscan"
+  ],
+  "homepage": "https://github.com/kushalkumar1362/mongoose-index-guard#readme",
+  "bugs": "https://github.com/kushalkumar1362/mongoose-index-guard/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kushalkumar1362/mongoose-index-guard.git"
+  },
+  "license": "MIT",
+  "author": "Kushal Kumar (https://kushalkumar.in)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run",
+    "lint": "eslint . && prettier --check \"{src,test}/**/*.ts\" \"*.{js,ts,json}\"",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write \"{src,test}/**/*.ts\" \"*.{js,ts,json}\"",
+    "prepare": "husky"
+  },
+  "peerDependencies": {
+    "mongoose": "^8.0.0 || ^9.0.0"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@types/node": "^22.20.8",
+    "eslint": "^10.17.0",
+    "husky": "^9.1.7",
+    "mongodb-memory-server": "^12.1.0",
+    "mongoose": "^9.13.6",
+    "mongoose8": "npm:mongoose@8",
+    "prettier": "^3.10.3",
+    "tsdown": "^0.23.12",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}
