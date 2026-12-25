@@ -18,3 +18,12 @@ test('uses the Mongoose version we asked for', () => {
 
   expect(mongoose.version.split('.')[0]).toBe(wanted);
 });
+
+test.runIf(process.env.MONGOMS_VERSION)('uses the MongoDB version we asked for', async () => {
+  const connection = await connect('setup_version');
+
+  const info = await connection.db?.admin().serverInfo();
+  await connection.close();
+
+  expect(info?.version).toBe(process.env.MONGOMS_VERSION);
+});

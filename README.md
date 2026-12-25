@@ -23,7 +23,8 @@ measure time, so it works with tiny test data and gives the same result every ru
 npm install --save-dev mongoose-index-guard
 ```
 
-You need Node 22 or newer, Mongoose 8 or 9, and tests that use a real MongoDB, for example with
+You need Node 22 or newer, Mongoose 8 or 9, and tests that use a real MongoDB (tested with 8.0 and 9.0), for
+example with
 [mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server).
 
 ## Use

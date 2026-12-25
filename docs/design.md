@@ -126,7 +126,9 @@ What this taught us:
 11. `explain` repeats the user's query in `command`, `parsedQuery` and `filter`. A query value such as
     `{ stage: 'COLLSCAN' }` would look like a plan step there.
 
-Not tested yet: other MongoDB versions and Jest.
+12. All tests also pass on MongoDB 8.0.40 and 9.0.9, with Mongoose 8 and 9 (26 December 2026).
+
+Not tested yet: Jest.
 
 ## 5. What can go wrong
 
