@@ -8,6 +8,11 @@ import { fieldNames, suggestIndex } from './suggest.js';
 
 const CONNECTED: ConnectionStates = 1;
 
+export interface IndexGuardOptions {
+  /** Collection names to leave alone. */
+  ignore?: string[];
+}
+
 export interface IndexGuard {
   /**
    * Waits for open checks. Rejects with MissingIndexError if a query had no index to use,
@@ -23,7 +28,7 @@ interface Result {
   unchecked?: Unchecked;
 }
 
-export function indexGuard(connection: Connection): IndexGuard {
+export function indexGuard(connection: Connection, options: IndexGuardOptions = {}): IndexGuard {
   if (connection.readyState !== CONNECTED) {
     throw new Error('mongoose-index-guard: not connected. Connect first, then call indexGuard().');
   }
@@ -36,6 +41,7 @@ export function indexGuard(connection: Connection): IndexGuard {
     );
   }
 
+  const ignored = new Set(options.ignore);
   let open: Promise<Result>[] = [];
 
   // Never rejects: a failed explain is a result too, and check() reports it.
@@ -69,7 +75,8 @@ export function indexGuard(connection: Connection): IndexGuard {
 
   // Explain at once: the test may delete its data before check() runs.
   function onCommand(event: CommandEvent) {
-    open.push(...toChecks(event).map(inspect));
+    const checks = toChecks(event).filter((check) => !ignored.has(check.collection));
+    open.push(...checks.map(inspect));
   }
 
   client.on('commandStarted', onCommand);
