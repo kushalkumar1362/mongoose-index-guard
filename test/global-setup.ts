@@ -13,7 +13,10 @@ declare module 'vitest' {
 export default async function setup(project: TestProject) {
   if (existsSync('.env')) loadEnvFile('.env');
 
-  const server = await MongoMemoryServer.create();
+  const server = await MongoMemoryServer.create({
+    // Lets a test ask MongoDB for a slow answer.
+    instance: { args: ['--setParameter', 'enableTestCommands=1'] },
+  });
   project.provide('mongoUri', server.getUri());
 
   return async () => {

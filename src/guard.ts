@@ -1,34 +1,59 @@
-import type { Connection } from 'mongoose';
+import type { Connection, ConnectionStates } from 'mongoose';
 import { toChecks } from './command.js';
 import type { Check, CommandEvent } from './command.js';
-import { MissingIndexError } from './message.js';
-import type { Problem } from './message.js';
+import { MissingIndexError, uncheckedText } from './message.js';
+import type { Problem, Unchecked } from './message.js';
 import { readsWholeCollection } from './plan.js';
 
+const CONNECTED: ConnectionStates = 1;
+
 export interface IndexGuard {
-  /** Waits for open checks, then rejects with MissingIndexError if a query had no index to use. */
+  /**
+   * Waits for open checks. Rejects with MissingIndexError if a query had no index to use,
+   * or with a plain Error if a query could not be checked.
+   */
   check(): Promise<void>;
   /** Stops listening and waits for open checks. Safe to call twice. */
   stop(): Promise<void>;
 }
 
+interface Result {
+  problem?: Problem;
+  unchecked?: Unchecked;
+}
+
 export function indexGuard(connection: Connection): IndexGuard {
+  if (connection.readyState !== CONNECTED) {
+    throw new Error('mongoose-index-guard: not connected. Connect first, then call indexGuard().');
+  }
+
   const client = connection.getClient();
-  let open: Promise<Problem | null>[] = [];
+  if (!client.options.monitorCommands) {
+    throw new Error(
+      'mongoose-index-guard: cannot see any queries. Turn on monitorCommands when you connect:\n' +
+        '  mongoose.connect(uri, { monitorCommands: true })',
+    );
+  }
 
-  async function inspect(check: Check): Promise<Problem | null> {
-    const explain = await client
-      .db(check.database)
-      .command({ explain: check.explainable, verbosity: 'queryPlanner' });
+  let open: Promise<Result>[] = [];
 
-    if (!readsWholeCollection(explain)) return null;
-
-    return {
+  // Never rejects: a failed explain is a result too, and check() reports it.
+  async function inspect(check: Check): Promise<Result> {
+    const query = {
       collection: check.collection,
       command: check.command,
       fields: Object.keys(check.filter),
-      suggestion: null,
     };
+
+    try {
+      const explain = await client
+        .db(check.database)
+        .command({ explain: check.explainable, verbosity: 'queryPlanner' });
+
+      return readsWholeCollection(explain) ? { problem: { ...query, suggestion: null } } : {};
+    } catch (error) {
+      return { unchecked: { ...query, reason: safeReason(error) } };
+    }
   }
 
   // Explain at once: the test may delete its data before check() runs.
@@ -44,20 +69,29 @@ export function indexGuard(connection: Connection): IndexGuard {
       open = [];
 
       const results = await Promise.all(waiting);
-      const problems = withoutRepeats(results.filter((result) => result !== null));
-      if (problems.length > 0) throw new MissingIndexError(problems);
+      const problems = withoutRepeats(results.flatMap((result) => result.problem ?? []));
+      const unchecked = withoutRepeats(results.flatMap((result) => result.unchecked ?? []));
+
+      if (problems.length > 0) throw new MissingIndexError(problems, unchecked);
+      if (unchecked.length > 0) throw new Error(uncheckedText(unchecked));
     },
 
     async stop() {
       client.off('commandStarted', onCommand);
-      await Promise.allSettled(open);
+      await Promise.all(open);
     },
   };
 }
 
-function withoutRepeats(problems: Problem[]): Problem[] {
+// MongoDB's error text can repeat query values, so use only its short code name.
+function safeReason(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown error';
+  return 'codeName' in error && typeof error.codeName === 'string' ? error.codeName : error.name;
+}
+
+function withoutRepeats<Query extends Problem | Unchecked>(queries: Query[]): Query[] {
   const byKey = new Map(
-    problems.map((p) => [JSON.stringify([p.collection, p.command, p.fields]), p]),
+    queries.map((q) => [JSON.stringify([q.collection, q.command, q.fields]), q]),
   );
   return [...byKey.values()];
 }

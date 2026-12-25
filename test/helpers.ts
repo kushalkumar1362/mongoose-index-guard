@@ -4,11 +4,23 @@ import { inject } from 'vitest';
 // Give each test file its own name, so files never share data.
 export async function connect(name: string): Promise<mongoose.Connection> {
   const connection = await mongoose
-    .createConnection(inject('mongoUri'), { dbName: name, monitorCommands: true })
+    .createConnection(inject('mongoUri'), { dbName: name, appName: name, monitorCommands: true })
     .asPromise();
 
   // In watch mode the server stays up between runs, so start clean.
   await connection.dropDatabase();
 
   return connection;
+}
+
+// Makes the real MongoDB answer the next explain late. Only for connections with this name.
+export async function delayNextExplain(connection: mongoose.Connection, name: string) {
+  await connection
+    .getClient()
+    .db('admin')
+    .command({
+      configureFailPoint: 'failCommand',
+      mode: { times: 1 },
+      data: { failCommands: ['explain'], blockConnection: true, blockTimeMS: 300, appName: name },
+    });
 }
