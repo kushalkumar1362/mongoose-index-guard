@@ -1,6 +1,6 @@
 # Design: mongoose-index-guard
 
-Status: approved on 25 December 2026. Work on 0.1.0 has not started yet.
+Status: approved on 25 December 2026. Work on 0.1.0 is in progress.
 
 ## 1. Why
 
@@ -62,7 +62,8 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
    ignored collections and queries with an empty filter, because reading everything is what they ask for.
 3. **Explain** at once, without waiting for `check()`. Copy the command, remove the session fields, and
    run `explain` with `queryPlanner`. That plans the query and does not run it.
-4. **Judge.** Search the whole winning plan. A `COLLSCAN` step is a problem. Skip `rejectedPlans`.
+4. **Judge.** Search the whole winning plan. A `COLLSCAN` step is a problem. Skip `rejectedPlans`,
+   and skip `command`, `parsedQuery` and `filter`, because they repeat the user's query.
 5. **Suggest** an index: exact matches first, then sort fields, then ranges.
 6. **Report** each different problem once.
 
@@ -122,6 +123,8 @@ What this taught us:
 8. Only session fields must be removed. `writeConcern`, `readConcern` and `maxTimeMS` can stay.
 9. `$out` and `$merge` can be explained, and the explain plans them without running them.
 10. If the connection closes too early, `explain` fails with a driver error that has no `codeName`.
+11. `explain` repeats the user's query in `command`, `parsedQuery` and `filter`. A query value such as
+    `{ stage: 'COLLSCAN' }` would look like a plan step there.
 
 Not tested yet: other MongoDB versions and Jest.
 
