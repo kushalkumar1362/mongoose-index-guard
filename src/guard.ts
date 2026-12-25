@@ -1,9 +1,10 @@
 import type { Connection, ConnectionStates } from 'mongoose';
 import { toChecks } from './command.js';
 import type { Check, CommandEvent } from './command.js';
-import { MissingIndexError, uncheckedText } from './message.js';
+import { formatProblems, formatUnchecked, MissingIndexError } from './message.js';
 import type { Problem, Unchecked } from './message.js';
 import { readsWholeCollection } from './plan.js';
+import { fieldNames, suggestIndex } from './suggest.js';
 
 const CONNECTED: ConnectionStates = 1;
 
@@ -42,7 +43,7 @@ export function indexGuard(connection: Connection): IndexGuard {
     const query = {
       collection: check.collection,
       command: check.command,
-      fields: Object.keys(check.filter),
+      fields: fieldNames(check.filter),
     };
 
     try {
@@ -50,10 +51,20 @@ export function indexGuard(connection: Connection): IndexGuard {
         .db(check.database)
         .command({ explain: check.explainable, verbosity: 'queryPlanner' });
 
-      return readsWholeCollection(explain) ? { problem: { ...query, suggestion: null } } : {};
+      if (!readsWholeCollection(explain)) return {};
+      return { problem: { ...query, suggestion: suggestIndex(check.filter, check.sort) } };
     } catch (error) {
       return { unchecked: { ...query, reason: safeReason(error) } };
     }
+  }
+
+  // The model User usually has a schema called userSchema.
+  function schemaName(collection: string): string {
+    const model = Object.values(connection.models).find(
+      (candidate) => candidate.collection.collectionName === collection,
+    );
+    if (!model) return 'schema';
+    return `${model.modelName.charAt(0).toLowerCase()}${model.modelName.slice(1)}Schema`;
   }
 
   // Explain at once: the test may delete its data before check() runs.
@@ -72,8 +83,13 @@ export function indexGuard(connection: Connection): IndexGuard {
       const problems = withoutRepeats(results.flatMap((result) => result.problem ?? []));
       const unchecked = withoutRepeats(results.flatMap((result) => result.unchecked ?? []));
 
-      if (problems.length > 0) throw new MissingIndexError(problems, unchecked);
-      if (unchecked.length > 0) throw new Error(uncheckedText(unchecked));
+      const parts: string[] = [];
+      if (problems.length > 0) parts.push(formatProblems(problems, schemaName));
+      if (unchecked.length > 0) parts.push(formatUnchecked(unchecked));
+      const message = parts.join('\n\n');
+
+      if (problems.length > 0) throw new MissingIndexError(message, problems);
+      if (unchecked.length > 0) throw new Error(message);
     },
 
     async stop() {
@@ -91,7 +107,10 @@ function safeReason(error: unknown): string {
 
 function withoutRepeats<Query extends Problem | Unchecked>(queries: Query[]): Query[] {
   const byKey = new Map(
-    queries.map((q) => [JSON.stringify([q.collection, q.command, q.fields]), q]),
+    queries.map((q) => [
+      JSON.stringify([q.collection, q.command, q.fields, 'suggestion' in q && q.suggestion]),
+      q,
+    ]),
   );
   return [...byKey.values()];
 }

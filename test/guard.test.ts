@@ -49,7 +49,7 @@ test('rejects when a find has no index to use', async () => {
 
   expect(error).toBeInstanceOf(MissingIndexError);
   expect((error as MissingIndexError).problems).toEqual([
-    { collection: 'users', command: 'find', fields: ['email'], suggestion: null },
+    { collection: 'users', command: 'find', fields: ['email'], suggestion: { email: 1 } },
   ]);
 });
 
@@ -98,4 +98,48 @@ test('reports each different query', async () => {
   await expect(guard.check()).rejects.toMatchObject({
     problems: [{ collection: 'users' }, { collection: 'posts' }],
   });
+});
+
+test('names the schema and the index to add', async () => {
+  await models().User.find({ email: 'a' });
+
+  await expect(guard.check()).rejects.toThrow('userSchema.index({ email: 1 })');
+});
+
+test('says "schema" when no model uses the collection', async () => {
+  await connection.collection('raw').insertOne({ email: 'a' });
+  await connection.collection('raw').find({ email: 'a' }).toArray();
+
+  await expect(guard.check()).rejects.toThrow(' schema.index({ email: 1 })');
+});
+
+test('the suggested index really fixes the query', async () => {
+  const tasks = connection.collection('tasks');
+  await tasks.insertOne({ status: 'open', age: 20, createdAt: new Date() });
+  const run = () =>
+    tasks
+      .find({ age: { $gt: 18 }, status: 'open' })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+  await run();
+  const error = (await guard.check().catch((reason: unknown) => reason)) as MissingIndexError;
+  const suggestion = error.problems[0]?.suggestion ?? {};
+  expect(Object.entries(suggestion)).toEqual([
+    ['status', 1],
+    ['createdAt', -1],
+    ['age', 1],
+  ]);
+
+  await tasks.createIndex(suggestion);
+  await run();
+  await expect(guard.check()).resolves.toBeUndefined();
+});
+
+test('keeps two queries apart when they need different indexes', async () => {
+  const { User } = models();
+  await User.find({ email: 'a' });
+  await User.find({ email: 'a' }).sort({ name: -1 }).hint({ $natural: 1 });
+
+  await expect(guard.check()).rejects.toMatchObject({ problems: { length: 2 } });
 });

@@ -16,21 +16,52 @@ export interface Unchecked {
 export class MissingIndexError extends Error {
   readonly problems: Problem[];
 
-  constructor(problems: Problem[], unchecked: Unchecked[] = []) {
-    const parts = [`Queries that read a whole collection:\n${problems.map(describe).join('\n')}`];
-    if (unchecked.length > 0) parts.push(uncheckedText(unchecked));
-
-    super(parts.join('\n\n'));
+  constructor(message: string, problems: Problem[]) {
+    super(message);
     this.name = 'MissingIndexError';
     this.problems = problems;
   }
 }
 
-export function uncheckedText(unchecked: Unchecked[]): string {
-  const lines = unchecked.map((query) => `${describe(query)} (${query.reason})`);
-  return `Could not check these queries:\n${lines.join('\n')}`;
+export function formatProblems(
+  problems: Problem[],
+  schemaName: (collection: string) => string,
+): string {
+  const title =
+    problems.length === 1
+      ? '1 query reads a whole collection:'
+      : `${problems.length} queries read a whole collection:`;
+
+  const blocks = problems.map((problem) => {
+    if (problem.suggestion === null) {
+      return `${queryText(problem)}\n  No index suggestion: this query is too complex to advise on safely.`;
+    }
+
+    const keys = Object.entries(problem.suggestion)
+      .map(([field, direction]) => `${quoted(field)}: ${direction}`)
+      .join(', ');
+    return `${queryText(problem)}\n  Add this index: ${schemaName(problem.collection)}.index({ ${keys} })`;
+  });
+
+  return [title, ...blocks].join('\n\n');
 }
 
-function describe(query: Problem | Unchecked): string {
-  return `${query.collection}.${query.command}: ${query.fields.join(', ')}`;
+export function formatUnchecked(unchecked: Unchecked[]): string {
+  const title =
+    unchecked.length === 1
+      ? 'Could not check 1 query:'
+      : `Could not check ${unchecked.length} queries:`;
+  const blocks = unchecked.map((query) => `${queryText(query)}\n  Reason: ${query.reason}`);
+
+  return [title, ...blocks].join('\n\n');
+}
+
+function queryText(query: Problem | Unchecked): string {
+  const fields = query.fields.map((field) => `${quoted(field)}: ?`).join(', ');
+  return `  ${query.collection}.${query.command}({ ${fields} })`;
+}
+
+// 'address.city' needs quotes in JavaScript, email does not.
+function quoted(field: string): string {
+  return /^[\w$]+$/.test(field) ? field : `'${field}'`;
 }
