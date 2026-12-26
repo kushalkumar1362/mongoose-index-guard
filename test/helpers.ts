@@ -18,6 +18,7 @@ export function delayNextExplain(connection: mongoose.Connection, name: string) 
 }
 
 // Makes the real MongoDB answer the next command late. Only for connections with this name.
+// The server keeps one delay at a time, so two test files that run together must not share a server.
 export async function delayNext(connection: mongoose.Connection, name: string, command: string) {
   await connection
     .getClient()
