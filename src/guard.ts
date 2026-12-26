@@ -107,7 +107,7 @@ export function indexGuard(connection: Connection, options: IndexGuardOptions = 
 }
 
 // MongoDB's error text can repeat query values, so use only its short code name.
-function safeReason(error: unknown): string {
+export function safeReason(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown error';
   return 'codeName' in error && typeof error.codeName === 'string' ? error.codeName : error.name;
 }
