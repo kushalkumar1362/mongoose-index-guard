@@ -21,6 +21,17 @@ own performance tools.
 
 ## 2. How it is used
 
+In every test file, with one setup file:
+
+```ts
+import mongoose from 'mongoose';
+import { guardAllTests } from 'mongoose-index-guard/vitest'; // or /jest
+
+guardAllTests(mongoose, { ignore: ['settings'] });
+```
+
+Or by hand, in one test file:
+
 ```ts
 import { indexGuard } from 'mongoose-index-guard';
 
@@ -41,13 +52,14 @@ afterAll(() => guard.stop());
 
 ### Public API
 
-| Name                               | What it does                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------- |
-| `indexGuard(connection, options?)` | Starts listening. Throws if not connected or if `monitorCommands` is off. |
-| `options.ignore`                   | Collection names to leave alone. Default: none.                           |
-| `guard.check()`                    | Waits for open checks. Rejects with `MissingIndexError`, or resolves.     |
-| `guard.stop()`                     | Stops listening. Safe to call twice.                                      |
-| `MissingIndexError`                | Has `problems`: collection, command, field names, suggestion or `null`.   |
+| Name                                | What it does                                                               |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| `indexGuard(connection, options?)`  | Starts listening. Throws if not connected or if `monitorCommands` is off.  |
+| `options.ignore`                    | Collection names to leave alone. Default: none.                            |
+| `guard.check()`                     | Waits for open checks. Rejects with `MissingIndexError`, or resolves.      |
+| `guard.stop()`                      | Stops listening. Safe to call twice.                                       |
+| `MissingIndexError`                 | Has `problems`: collection, command, field names, suggestion or `null`.    |
+| `guardAllTests(mongoose, options?)` | From `/vitest` or `/jest`. Guards `mongoose.connect()` in every test file. |
 
 `check()` always clears its list, so one bad test does not fail the next one.
 
@@ -67,6 +79,19 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 5. **Suggest** an index: exact matches first, then sort fields, then ranges.
 6. **Report** each different problem once.
 
+### The setup file
+
+`addGuard()` in `src/setup.ts` changes three methods of Mongoose's default connection, and puts them back at the end:
+
+| Moment           | What the setup does                                                    |
+| ---------------- | ---------------------------------------------------------------------- |
+| `openUri()`      | Turn on `monitorCommands`, connect, start the guard, build the indexes |
+| `beforeEach`     | Build the indexes, because models can be added after connecting        |
+| `dropDatabase()` | Finish open checks and keep any error, drop, build the indexes again   |
+| `close()`        | Finish open checks and keep any error, stop the guard, close           |
+| `afterEach`      | Check, and throw the kept errors                                       |
+| `afterAll`       | The same check, stop the guard, put the original methods back          |
+
 ### Files
 
 | File             | Job                                                    | Needs MongoDB to test |
@@ -77,6 +102,9 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 | `src/plan.ts`    | Find a whole-collection read in a plan                 | no                    |
 | `src/suggest.ts` | Filter and sort to an index, or `null`                 | no                    |
 | `src/message.ts` | Problems to readable text                              | no                    |
+| `src/setup.ts`   | All the logic of the setup file                        | yes                   |
+| `src/vitest.ts`  | `guardAllTests()` with the hooks of Vitest             | yes                   |
+| `src/jest.ts`    | `guardAllTests()` with the hooks of Jest               | yes                   |
 
 ### Index suggestions
 
@@ -130,6 +158,14 @@ What this taught us:
 13. Jest without ES modules cannot load a package that has only ES modules, so we also build CommonJS.
 14. Mongoose 9 in Jest needs `NODE_OPTIONS=--experimental-vm-modules`, because MongoDB driver 7 uses
     `import('os')`. Without it, connecting ends in a timeout, also without our package. Mongoose 8 is fine.
+15. Vitest runs the user's `afterEach` and `afterAll` before the ones of a setup file. Jest runs the setup file's first, but
+    an `afterEach` inside a `describe` still runs before them. So cleanup can always come before our check.
+16. `mongoose.connect()` calls `connection.openUri()`, and `mongoose.disconnect()` calls `connection.close()`, in Mongoose
+    8 and 9. Changing the connection also catches `import { connect } from 'mongoose'`.
+17. If two `connect()` calls start together, the second one returns before the connection is ready.
+18. The setup works with Vitest 3.2.7, 4.1.12 and 5.1.2, and Jest 30.5.2.
+19. Test files that share one database at the same time can drop each other's collections. The plan is then `EOF`, and a
+    problem is missed.
 
 ### Trial on a real project
 
@@ -157,6 +193,8 @@ On 26 December 2026 the package ran inside the tests of
 | Tests run in parallel on a connection | A problem may show in the wrong test. README says so            |
 | `stop()` while checks are open        | Wait for them, so no work is left after the tests               |
 | Private data in a query               | Messages and errors have field names only                       |
+| An index cannot be built              | Fail with the model name and MongoDB's short code, not its text |
+| Setup in Jest's `setupFiles`          | Throw and say to use `setupFilesAfterEnv`                       |
 
 ## 6. Decisions
 
@@ -166,9 +204,13 @@ On 26 December 2026 the package ran inside the tests of
 | Not MongoDB's profiler                   | Needs database settings and cannot point to a test                            |
 | Judge the plan, not the time             | Time is meaningless with tiny test data. The plan is the same every run       |
 | Fail the test, not only warn             | Warnings get ignored                                                          |
-| Work with any test runner                | `check()` just rejects, so Vitest, Jest and `node:test` need no special code  |
+| Work with any test runner                | `check()` just rejects, so by hand it works in Vitest, Jest and `node:test`   |
 | Mongoose first, plain driver maybe later | The suggestion can be a line the developer pastes into the schema             |
 | Ship ES modules and CommonJS             | Many Jest projects use `require` and cannot load ES modules                   |
+| A setup function, not only a config line | Options are easy to pass, and the user gives us their own copy of Mongoose    |
+| One import path for each test runner     | Vitest has no global hooks, and Jest users do not have `vitest` installed     |
+| The setup builds indexes itself          | With `autoIndex: false` or after a drop, every good query would look bad      |
+| The setup guards only `connect()`        | Almost all tests use it. For `createConnection()` there is `indexGuard()`     |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
 **Similar tools** (npm search, 26 December 2026; check again before publishing):
@@ -194,7 +236,8 @@ Latest versions on 25 December 2026. Check again at the start.
 
 - Unit tests for `command`, `plan`, `suggest` and `message`, using real plans saved from MongoDB.
 - Tests with a real MongoDB for `guard`: every row in section 4 and every row in section 5.
-- The built package: load it by name with `require` and `import`, because the other tests use `src`.
+- The built package: load it by name with `require` and `import`, because the other tests use `src`. Also run two small
+  projects in `test/runners` with the real Vitest and Jest.
 - No false alarms: a group of queries with good indexes must all pass.
 - GitHub Actions: Node 22 and 24, Mongoose 8 and 9, and the two newest major MongoDB versions.
 - Before each release: `npm pack`, install the file in an empty project, and follow the README.

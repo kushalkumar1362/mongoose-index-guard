@@ -2,6 +2,13 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.2.0 - Unreleased
+
+- `guardAllTests()` adds the guard to every test file, with one small setup file. Import it from
+  `mongoose-index-guard/vitest` or `mongoose-index-guard/jest`. It turns on `monitorCommands`, builds the indexes, also
+  after `dropDatabase()`, and keeps problems when a test cleans up the database.
+- README: `mongodb-memory-server` downloads MongoDB on the first run, and how to use an installed one.
+
 ## 0.1.0 - 2026-12-26
 
 First version.
