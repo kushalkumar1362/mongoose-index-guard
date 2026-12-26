@@ -29,6 +29,22 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
+    },
+    "./vitest": {
+      "import": {
+        "types": "./dist/vitest.d.mts",
+        "default": "./dist/vitest.mjs"
+      }
+    },
+    "./jest": {
+      "import": {
+        "types": "./dist/jest.d.mts",
+        "default": "./dist/jest.mjs"
+      },
+      "require": {
+        "types": "./dist/jest.d.cts",
+        "default": "./dist/jest.cjs"
+      }
     }
   },
   "files": [
@@ -39,7 +55,7 @@
   },
   "packageManager": "pnpm@12.14.0",
   "scripts": {
-    "build": "tsdown --format esm --format cjs",
+    "build": "tsdown src/index.ts src/vitest.ts src/jest.ts --format esm --format cjs",
     "test": "vitest run",
     "test:package": "node --no-experimental-require-module test/package.cjs",
     "lint": "eslint . && prettier --check \"{src,test}/**/*.ts\" \"*.{js,ts,json}\"",
@@ -49,7 +65,13 @@
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm test:package"
   },
   "peerDependencies": {
-    "mongoose": "^8.0.0 || ^9.0.0"
+    "mongoose": "^8.0.0 || ^9.0.0",
+    "vitest": "^3.0.0 || ^4.0.0 || ^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
@@ -57,6 +79,7 @@
     "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
     "husky": "^9.1.7",
+    "jest": "^30.5.2",
     "mongodb-memory-server": "^12.1.0",
     "mongoose": "^9.13.6",
     "mongoose8": "npm:mongoose@8",
