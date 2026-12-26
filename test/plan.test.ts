@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { readsWholeCollection } from '../src/plan.js';
+import { hasNothingToRead, readsWholeCollection } from '../src/plan.js';
 import { plans } from './fixtures/plans.js';
 
 test('finds a whole-collection read inside another step', () => {
@@ -20,6 +20,8 @@ test('finds a whole-collection read inside an aggregate', () => {
 
 test('has nothing to judge when the collection does not exist', () => {
   expect(readsWholeCollection(plans.missingCollection)).toBe(false); // EOF
+  expect(hasNothingToRead(plans.missingCollection)).toBe(true);
+  expect(hasNothingToRead(plans.findNoIndex)).toBe(false);
 });
 
 test('ignores plans that MongoDB did not choose', () => {

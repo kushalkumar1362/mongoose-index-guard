@@ -1,5 +1,6 @@
-import type { Connection, ConnectionStates, Model, Mongoose } from 'mongoose';
-import { indexGuard, safeReason } from './guard.js';
+import type { Connection, ConnectionStates, Mongoose } from 'mongoose';
+import type { Check } from './command.js';
+import { createGuard, safeReason } from './guard.js';
 import type { IndexGuard, IndexGuardOptions } from './guard.js';
 import { MissingIndexError } from './message.js';
 
@@ -7,26 +8,29 @@ const CONNECTED: ConnectionStates = 1;
 
 /** The hooks of a test runner, such as Vitest or Jest. */
 export interface TestHooks {
-  beforeEach(run: () => Promise<void>): void;
   afterEach(run: () => Promise<void>): void;
   afterAll(run: () => Promise<void>): void;
 }
 
-// Mongoose builds indexes by itself only when autoIndex is on, and never again after dropDatabase().
-export async function buildIndexes(connection: Connection): Promise<void> {
-  const models = Object.values(connection.models);
-  await Promise.all(models.map(buildModelIndexes));
-}
+// Mongoose builds indexes by itself only when autoIndex is on, and not again after dropDatabase().
+// Returns the reason when an index cannot be built.
+async function buildIndexes(connection: Connection, check: Check): Promise<string | undefined> {
+  if (check.database !== connection.name) return undefined; // another database has other models
 
-async function buildModelIndexes(model: Model<unknown>): Promise<void> {
-  try {
-    await model.createIndexes();
-  } catch (error) {
-    // Do not pass the error on: MongoDB's text can contain values from the data.
-    throw new Error(
-      `mongoose-index-guard: could not build the indexes of ${model.modelName}: ${safeReason(error)}`,
-    );
+  const models = Object.values(connection.models).filter(
+    (model) => model.collection.collectionName === check.collection,
+  );
+  for (const model of models) {
+    try {
+      // Mongoose may still be building. createIndexes() reports the error if that failed.
+      await model.init().catch(() => undefined);
+      await model.createIndexes();
+    } catch (error) {
+      // MongoDB's text can contain values from the data, so use only its short code name.
+      return `could not build the indexes of ${model.modelName} (${safeReason(error)})`;
+    }
   }
+  return undefined;
 }
 
 /** Guards the default connection of Mongoose in every test of a test file. */
@@ -40,7 +44,7 @@ export function addGuard(mongoose: Mongoose, options: IndexGuardOptions, hooks: 
   let kept: Error[] = [];
 
   function startGuard() {
-    guard = indexGuard(connection, options);
+    guard = createGuard(connection, options, (check) => buildIndexes(connection, check));
     guardedClient = connection.getClient();
   }
 
@@ -70,7 +74,6 @@ export function addGuard(mongoose: Mongoose, options: IndexGuardOptions, hooks: 
       startGuard();
       await oldGuard?.stop();
     }
-    await buildIndexes(connection);
     return connection;
   };
 
@@ -83,19 +86,12 @@ export function addGuard(mongoose: Mongoose, options: IndexGuardOptions, hooks: 
     await close.call(connection, force);
   };
 
-  // A drop also removes the indexes, so build them again.
   connection.dropDatabase = async function () {
     await keepProblems();
     await dropDatabase.call(connection);
-    await buildIndexes(connection);
   };
 
   if (connection.readyState === CONNECTED) startGuard();
-
-  hooks.beforeEach(async () => {
-    // Without a connection, Mongoose would wait for one until the test times out.
-    if (connection.readyState === CONNECTED) await buildIndexes(connection);
-  });
 
   hooks.afterEach(report);
 

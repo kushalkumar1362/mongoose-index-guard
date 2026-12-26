@@ -3,9 +3,9 @@ import type { Connection, Mongoose } from 'mongoose';
 import { afterEach, describe, expect, inject, test } from 'vitest';
 import type { IndexGuardOptions } from '../src/index.js';
 import { MissingIndexError } from '../src/index.js';
-import { addGuard, buildIndexes } from '../src/setup.js';
+import { addGuard } from '../src/setup.js';
 import type { TestHooks } from '../src/setup.js';
-import { delayNextExplain } from './helpers.js';
+import { delayNext, delayNextExplain } from './helpers.js';
 
 type HookName = keyof TestHooks;
 
@@ -33,7 +33,6 @@ function userSchema(options = {}) {
 function guardTests(instance: Mongoose, options: IndexGuardOptions = {}) {
   const saved = new Map<HookName, () => Promise<void>>();
   addGuard(instance, options, {
-    beforeEach: (run) => void saved.set('beforeEach', run),
     afterEach: (run) => void saved.set('afterEach', run),
     afterAll: (run) => void saved.set('afterAll', run),
   });
@@ -64,23 +63,6 @@ afterEach(async () => {
   }
 });
 
-describe('buildIndexes', () => {
-  test('builds the indexes of every model, also with autoIndex off', async () => {
-    const instance = newMongoose();
-    await instance.connect(uri, database());
-    const User = instance.model('User', userSchema({ autoIndex: false }));
-    const Post = instance.model(
-      'Post',
-      new Schema({ title: { type: String, index: true } }, { autoIndex: false }),
-    );
-
-    await buildIndexes(instance.connection);
-
-    expect(await User.collection.indexExists('name_1')).toBe(true);
-    expect(await Post.collection.indexExists('title_1')).toBe(true);
-  });
-});
-
 describe('addGuard', () => {
   test('finds a bad query without any setting from the user', async () => {
     const instance = newMongoose();
@@ -88,7 +70,6 @@ describe('addGuard', () => {
     const User = instance.model('User', userSchema());
     await instance.connect(uri, database());
 
-    await run('beforeEach');
     await User.find({ email: 'a' });
 
     await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
@@ -105,16 +86,34 @@ describe('addGuard', () => {
     await expect(run('afterEach')).resolves.toBeUndefined();
   });
 
-  test('builds the indexes of a model that is added after connecting', async () => {
+  test('gives no false alarm for a model that is created inside a test', async () => {
     const instance = newMongoose();
     const run = guardTests(instance);
     await instance.connect(uri, database());
-    const User = instance.model('User', userSchema({ autoIndex: false }));
 
-    await run('beforeEach');
-    await User.find({ name: 'Asha' });
+    const User = instance.model('User', userSchema());
+    await User.collection.insertOne({ name: 'Asha' });
+    await User.find({ name: 'Asha' }); // the index may not be ready yet
 
     await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('builds indexes only for a collection with a doubtful query', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    const options = { autoIndex: false, autoCreate: false };
+    const User = instance.model('User', userSchema(options));
+    instance.model('Post', userSchema(options));
+    await instance.connect(uri, database());
+    await User.create({ name: 'Asha' });
+
+    await User.find({ name: 'Asha' });
+    expect(await User.collection.indexes()).toHaveLength(1); // nothing changes during the test
+    await run('afterEach');
+
+    expect(await User.collection.indexExists('name_1')).toBe(true);
+    const collections = await instance.connection.listCollections();
+    expect(collections.map((collection) => collection.name)).toEqual(['users']);
   });
 
   test('passes the ignore option on', async () => {
@@ -133,7 +132,6 @@ describe('addGuard', () => {
     const run = guardTests(instance);
     instance.model('User', userSchema());
 
-    await expect(run('beforeEach')).resolves.toBeUndefined();
     await expect(run('afterEach')).resolves.toBeUndefined();
     await expect(run('afterAll')).resolves.toBeUndefined();
   });
@@ -226,7 +224,6 @@ describe('cleanup', () => {
     const run = guardTests(instance);
     const User = instance.model('User', userSchema({ autoIndex: false }));
     await instance.connect(uri, { ...database(), ...connectOptions });
-    await run('beforeEach');
     return { instance, run, User };
   }
 
@@ -250,13 +247,57 @@ describe('cleanup', () => {
     await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
   });
 
-  test('builds the indexes again after a drop', async () => {
+  test('accepts a query with an index after a drop', async () => {
     const { instance, run, User } = await guardedUsers();
 
     await instance.connection.dropDatabase();
-
-    expect(await User.collection.indexExists('name_1')).toBe(true);
+    await User.create({ name: 'Asha' });
     await User.find({ name: 'Asha' });
+
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('finds a bad query on a collection that does not exist yet', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await instance.connection.dropDatabase();
+    await User.find({ email: 'a' });
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('checks findOneAndUpdate in a database that does not exist yet', async () => {
+    const { instance, run, User } = await guardedUsers({ appName: 'late_modify' });
+
+    await instance.connection.dropDatabase();
+    await delayNext(instance.connection, 'late_modify', 'findAndModify'); // our explain comes first
+    await User.findOneAndUpdate({ name: 'Asha' }, { email: 'a' });
+    await expect(run('afterEach')).resolves.toBeUndefined();
+
+    await instance.connection.dropDatabase();
+    await delayNext(instance.connection, 'late_modify', 'findAndModify');
+    await User.findOneAndUpdate({ email: 'a' }, { name: 'Asha' });
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('still reports a bad query when the test drops its collection', async () => {
+    const { instance, run } = await guardedUsers({ appName: 'late_drop' });
+    const logs = instance.connection.collection('logs'); // no model, so no index can be built
+    await logs.insertOne({ level: 'info' });
+
+    await delayNext(instance.connection, 'late_drop', 'drop'); // our explain comes first
+    await logs.find({ level: 'info' }).toArray();
+    await logs.drop();
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('gives no false alarm when a query asks for an index that is not built yet', async () => {
+    const { run, User } = await guardedUsers();
+    await User.create({ name: 'Asha' });
+
+    await expect(User.find({ name: 'Asha' }).hint({ name: 1 })).rejects.toThrow(); // MongoDB refuses it
+
     await expect(run('afterEach')).resolves.toBeUndefined();
   });
 
@@ -323,18 +364,20 @@ describe('cleanup', () => {
   test('says which model has an index that cannot be built, without the value', async () => {
     const instance = newMongoose();
     const run = guardTests(instance);
-    await instance.connect(uri, database());
-    const secret = { email: 'secret@example.com' };
-    await instance.connection.collection('users').insertMany([{ ...secret }, { ...secret }]);
-    instance.model(
+    const User = instance.model(
       'User',
       new Schema({ email: { type: String, unique: true } }, { autoIndex: false }),
     );
+    await instance.connect(uri, database());
+    const secret = { email: 'secret@example.com' };
+    await User.collection.insertMany([{ ...secret }, { ...secret }]);
 
-    const error = (await run('beforeEach').catch((reason: unknown) => reason)) as Error;
+    await User.find(secret);
+    const error = (await run('afterEach').catch((reason: unknown) => reason)) as Error;
 
-    expect(error.message).toBe(
-      'mongoose-index-guard: could not build the indexes of User: DuplicateKey',
-    );
+    expect(error).not.toBeInstanceOf(MissingIndexError);
+    expect(error.message).toContain('Could not check 1 query');
+    expect(error.message).toContain('Reason: could not build the indexes of User (DuplicateKey)');
+    expect(error.message).not.toContain('secret@example.com');
   });
 });

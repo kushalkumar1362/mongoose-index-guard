@@ -3,7 +3,7 @@ import { toChecks } from './command.js';
 import type { Check, CommandEvent } from './command.js';
 import { formatProblems, formatUnchecked, MissingIndexError } from './message.js';
 import type { Problem, Unchecked } from './message.js';
-import { readsWholeCollection } from './plan.js';
+import { hasNothingToRead, readsWholeCollection } from './plan.js';
 import { fieldNames, suggestIndex } from './suggest.js';
 
 const CONNECTED: ConnectionStates = 1;
@@ -23,12 +23,31 @@ export interface IndexGuard {
   stop(): Promise<void>;
 }
 
+interface Doubtful {
+  check: Check;
+  readsAll: boolean;
+}
+
 interface Result {
   problem?: Problem;
   unchecked?: Unchecked;
+  /** Looks bad, but maybe only because the indexes are missing in the test. */
+  doubtful?: Doubtful;
 }
 
+/** Builds the indexes of the collection. Returns the reason when that fails. */
+export type BuildIndexes = (check: Check) => Promise<string | undefined>;
+
 export function indexGuard(connection: Connection, options: IndexGuardOptions = {}): IndexGuard {
+  return createGuard(connection, options);
+}
+
+/** With buildIndexes, a query is reported only if it is still bad after the indexes are built. */
+export function createGuard(
+  connection: Connection,
+  options: IndexGuardOptions,
+  buildIndexes?: BuildIndexes,
+): IndexGuard {
   if (connection.readyState !== CONNECTED) {
     throw new Error('mongoose-index-guard: not connected. Connect first, then call indexGuard().');
   }
@@ -44,24 +63,73 @@ export function indexGuard(connection: Connection, options: IndexGuardOptions = 
   const ignored = new Set(options.ignore);
   let open: Promise<Result>[] = [];
 
-  // Never rejects: a failed explain is a result too, and check() reports it.
-  async function inspect(check: Check): Promise<Result> {
-    const query = {
+  function describe(check: Check) {
+    return {
       collection: check.collection,
       command: check.command,
       fields: fieldNames(check.filter),
     };
+  }
 
+  async function explain(check: Check): Promise<unknown> {
     try {
-      const explain = await client
+      return await client
         .db(check.database)
         .command({ explain: check.explainable, verbosity: 'queryPlanner' });
-
-      if (!readsWholeCollection(explain)) return {};
-      return { problem: { ...query, suggestion: suggestIndex(check.filter, check.sort) } };
     } catch (error) {
-      return { unchecked: { ...query, reason: safeReason(error) } };
+      // findAndModify gives this error when the database does not exist. Other commands get the plan EOF.
+      if (safeReason(error) === 'NamespaceNotFound') return { stage: 'EOF' };
+      throw error;
     }
+  }
+
+  function toProblem(check: Check): Result {
+    return {
+      problem: { ...describe(check), suggestion: suggestIndex(check.filter, check.sort) },
+    };
+  }
+
+  // Never rejects: a failed explain is a result too, and check() reports it.
+  async function inspect(check: Check): Promise<Result> {
+    try {
+      const plan = await explain(check);
+      const readsAll = readsWholeCollection(plan);
+      if (buildIndexes && (readsAll || hasNothingToRead(plan))) {
+        return { doubtful: { check, readsAll } };
+      }
+      return readsAll ? toProblem(check) : {};
+    } catch (error) {
+      // MongoDB also refuses a query with a hint when that index is not built yet.
+      if (buildIndexes && safeReason(error) === 'BadValue') {
+        return { doubtful: { check, readsAll: false } };
+      }
+      return { unchecked: { ...describe(check), reason: safeReason(error) } };
+    }
+  }
+
+  // The test is over now, so building indexes cannot disturb it.
+  async function inspectAgain(doubtful: Doubtful[], build: BuildIndexes): Promise<Result[]> {
+    const builds = new Map<string, Promise<string | undefined>>();
+
+    return Promise.all(
+      doubtful.map(async ({ check, readsAll }) => {
+        const key = JSON.stringify([check.database, check.collection]);
+        const building = builds.get(key) ?? build(check);
+        builds.set(key, building);
+
+        try {
+          const failure = await building;
+          const plan = await explain(check);
+          // The test may have removed the collection. Then the first answer counts.
+          const stillBad = readsWholeCollection(plan) || (readsAll && hasNothingToRead(plan));
+          if (!stillBad) return {};
+          if (failure) return { unchecked: { ...describe(check), reason: failure } };
+          return toProblem(check);
+        } catch (error) {
+          return { unchecked: { ...describe(check), reason: safeReason(error) } };
+        }
+      }),
+    );
   }
 
   // The model User usually has a schema called userSchema.
@@ -87,6 +155,10 @@ export function indexGuard(connection: Connection, options: IndexGuardOptions = 
       open = [];
 
       const results = await Promise.all(waiting);
+      if (buildIndexes) {
+        const doubtful = results.flatMap((result) => result.doubtful ?? []);
+        results.push(...(await inspectAgain(doubtful, buildIndexes)));
+      }
       const problems = withoutRepeats(results.flatMap((result) => result.problem ?? []));
       const unchecked = withoutRepeats(results.flatMap((result) => result.unchecked ?? []));
 

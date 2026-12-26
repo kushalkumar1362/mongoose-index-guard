@@ -83,14 +83,21 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 
 `addGuard()` in `src/setup.ts` changes three methods of Mongoose's default connection, and puts them back at the end:
 
-| Moment           | What the setup does                                                    |
-| ---------------- | ---------------------------------------------------------------------- |
-| `openUri()`      | Turn on `monitorCommands`, connect, start the guard, build the indexes |
-| `beforeEach`     | Build the indexes, because models can be added after connecting        |
-| `dropDatabase()` | Finish open checks and keep any error, drop, build the indexes again   |
-| `close()`        | Finish open checks and keep any error, stop the guard, close           |
-| `afterEach`      | Check, and throw the kept errors                                       |
-| `afterAll`       | The same check, stop the guard, put the original methods back          |
+| Moment           | What the setup does                                               |
+| ---------------- | ----------------------------------------------------------------- |
+| `openUri()`      | Turn on `monitorCommands`, connect, start the guard               |
+| `dropDatabase()` | Finish open checks and keep any error, then drop                  |
+| `close()`        | Finish open checks and keep any error, stop the guard, then close |
+| `afterEach`      | Check, and throw the kept errors                                  |
+| `afterAll`       | The same check, stop the guard, put the original methods back     |
+
+In a test database, indexes are often missing: `autoIndex` is off, the database was dropped, or Mongoose is still
+building. So the setup judges a query in two steps:
+
+1. During the test, only `explain` the query. A plan with an index is fine.
+2. If the plan is `COLLSCAN` or `EOF`, wait for `check()`. Then build the indexes of that one collection and `explain`
+   again. Report the query only if it still reads the whole collection. If an index could not be built, say "could not
+   check".
 
 ### Files
 
@@ -166,6 +173,8 @@ What this taught us:
 18. The setup works with Vitest 3.2.7, 4.1.12 and 5.1.2, and Jest 30.5.2.
 19. Test files that share one database at the same time can drop each other's collections. The plan is then `EOF`, and a
     problem is missed.
+20. `explain` of `findAndModify` fails with `NamespaceNotFound` when the database does not exist. If only the collection
+    is missing, the plan is `EOF`, as for other commands.
 
 ### Trial on a real project
 
@@ -181,20 +190,33 @@ On 26 December 2026 the package ran inside the tests of
 - The token query got no suggestion at first, because its simple conditions were inside `$and`. This is fixed.
 - Tests that count driver events also see our `explain` commands.
 
+### Trial of the setup file
+
+On 26 December 2026 `guardAllTests()` ran in the same LibreChat tests, next to a setup file written by hand for 0.1.0.
+55 test files did not load, also without the guard, because Jest could not load one of their ES modules.
+
+- 7,164 tests. Both setups reported the same 381 tests with a missing index.
+- 9 tests were reported only by the setup written by hand. All 9 were false alarms: an index was still being built, was
+  removed by the test, or was missing after a drop.
+- The first version built the indexes of all 86 models after each drop. A test then took about 2.5 s instead of 0.6 s.
+  With the final version, a file with 85 tests took 27 s, and 17 s without the guard.
+- Tests that count driver events still fail, because they also see our `explain` commands. The README says so.
+- On a busy PC, `mongodb-memory-server` sometimes could not start in 10 seconds. That also happened in our own tests.
+
 ## 5. What can go wrong
 
-| Case                                  | What we do                                                      |
-| ------------------------------------- | --------------------------------------------------------------- |
-| `monitorCommands` is off              | Throw at the start and show the line to add                     |
-| Indexes are still being built         | README shows `Model.init()` first                               |
-| `explain` fails                       | `check()` rejects with "could not check", never a silent pass   |
-| Plan is only `EOF`                    | Nothing to judge, so skip. README explains the cleanup order    |
-| A plan with steps we do not know      | Only `COLLSCAN` counts. Tests on several versions catch changes |
-| Tests run in parallel on a connection | A problem may show in the wrong test. README says so            |
-| `stop()` while checks are open        | Wait for them, so no work is left after the tests               |
-| Private data in a query               | Messages and errors have field names only                       |
-| An index cannot be built              | Fail with the model name and MongoDB's short code, not its text |
-| Setup in Jest's `setupFiles`          | Throw and say to use `setupFilesAfterEnv`                       |
+| Case                                  | What we do                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| `monitorCommands` is off              | Throw at the start and show the line to add                                   |
+| Indexes are still being built         | README shows `Model.init()` first                                             |
+| `explain` fails                       | `check()` rejects with "could not check", never a silent pass                 |
+| Plan is only `EOF`                    | Nothing to judge, so skip. README explains the cleanup order                  |
+| A plan with steps we do not know      | Only `COLLSCAN` counts. Tests on several versions catch changes               |
+| Tests run in parallel on a connection | A problem may show in the wrong test. README says so                          |
+| `stop()` while checks are open        | Wait for them, so no work is left after the tests                             |
+| Private data in a query               | Messages and errors have field names only                                     |
+| An index cannot be built              | "Could not check", with the model name and MongoDB's short code, not its text |
+| Setup in Jest's `setupFiles`          | Throw and say to use `setupFilesAfterEnv`                                     |
 
 ## 6. Decisions
 
@@ -209,7 +231,7 @@ On 26 December 2026 the package ran inside the tests of
 | Ship ES modules and CommonJS             | Many Jest projects use `require` and cannot load ES modules                   |
 | A setup function, not only a config line | Options are easy to pass, and the user gives us their own copy of Mongoose    |
 | One import path for each test runner     | Vitest has no global hooks, and Jest users do not have `vitest` installed     |
-| The setup builds indexes itself          | With `autoIndex: false` or after a drop, every good query would look bad      |
+| Build indexes only for a doubtful query  | With 86 models, building all of them made a test about 4 times slower         |
 | The setup guards only `connect()`        | Almost all tests use it. For `createConnection()` there is `indexGuard()`     |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
@@ -267,8 +289,8 @@ Mongoose project, with a note of what it found.
 
 In this order:
 
-- A ready-made setup for Jest and Vitest that adds the guard to every test file. It turns on `monitorCommands`, waits
-  for the indexes, and builds them again after `dropDatabase()`. Trying 0.1.0 in LibreChat showed that writing this by
+- A ready-made setup for Jest and Vitest that adds the guard to every test file. It turns on `monitorCommands`, and
+  missing indexes in the test database give no false alarms, also after `dropDatabase()`. Trying 0.1.0 in LibreChat showed that writing this by
   hand is hard and easy to get wrong.
 - README: say clearly that `mongodb-memory-server` downloads MongoDB on the first run, and how to use an installed one.
 

@@ -4,7 +4,7 @@ import type { Connection } from 'mongoose';
 import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest';
 import { indexGuard, MissingIndexError } from '../src/index.js';
 import type { IndexGuard } from '../src/index.js';
-import { connect, delayNextExplain } from './helpers.js';
+import { connect, delayNextExplain, delayNext } from './helpers.js';
 
 async function failureOf(guard: IndexGuard): Promise<Error> {
   try {
@@ -118,4 +118,16 @@ describe('with a guard', () => {
 
     await expect(guard.check()).resolves.toBeUndefined();
   });
+});
+
+test('has nothing to judge when findAndModify runs in a missing database', async () => {
+  const connection = await connect('errors_missing_modify');
+  const guard = indexGuard(connection);
+  await delayNext(connection, 'errors_missing_modify', 'findAndModify'); // our explain comes first
+
+  await connection.collection('nobody').findOneAndUpdate({ email: 'a' }, { $set: { name: 'b' } });
+
+  await expect(guard.check()).resolves.toBeUndefined();
+  await guard.stop();
+  await connection.close();
 });
