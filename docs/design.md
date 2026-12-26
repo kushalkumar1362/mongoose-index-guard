@@ -1,6 +1,6 @@
 # Design: mongoose-index-guard
 
-Status: approved on 25 December 2026. Version 0.1.0 was published on 26 December 2026.
+Status: approved on 25 December 2026. Versions 0.1.0 and 0.2.0 were published on 26 December 2026.
 
 ## 1. Why
 
@@ -296,6 +296,9 @@ In this order:
 
 ### 0.3.0: fewer blind spots, better advice
 
+- First: release by pushing a tag. GitHub Actions checks that the tag, `package.json` and the changelog have the same
+  version, runs all checks, waits for the maintainer's approval, publishes to npm with trusted publishing (no stored
+  token), and creates the GitHub release from `CHANGELOG.md`.
 - Find `$lookup` that reads a whole collection.
 - Show the file and line that ran the query.
 - Allow one known query, not only a whole collection.
