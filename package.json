@@ -1,6 +1,6 @@
 {
   "name": "mongoose-index-guard",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Fails your tests when a MongoDB query has no index to use, and tells you which index to add.",
   "keywords": [
     "mongoose",
@@ -45,7 +45,8 @@
     "lint": "eslint . && prettier --check \"{src,test}/**/*.ts\" \"*.{js,ts,json}\"",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"{src,test}/**/*.ts\" \"*.{js,ts,json}\"",
-    "prepare": "husky"
+    "prepare": "husky",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm test:package"
   },
   "peerDependencies": {
     "mongoose": "^8.0.0 || ^9.0.0"

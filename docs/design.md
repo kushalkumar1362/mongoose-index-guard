@@ -1,6 +1,6 @@
 # Design: mongoose-index-guard
 
-Status: approved on 25 December 2026. Work on 0.1.0 is in progress.
+Status: approved on 25 December 2026. Version 0.1.0 is ready.
 
 ## 1. Why
 
