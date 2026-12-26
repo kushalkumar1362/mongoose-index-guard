@@ -111,7 +111,7 @@ What this taught us:
 1. **`bulkWrite` cannot be explained as one command:** "explained write batches must be of size 1". Split
    `updates` and `deletes`, and explain each item alone.
 2. **`$lookup` hides its problem.** There is no `COLLSCAN`. The plan has `EQ_LOOKUP` with
-   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.2.0.
+   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.3.0.
 3. **Cleanup can hide a problem.** After the collection is dropped, the plan is only `EOF`. That is why the
    explain starts at once and `check()` must run before cleanup.
 4. **Our own `explain` also causes an event**, named `explain`. The list of allowed commands skips it.
@@ -220,7 +220,7 @@ Build order, each step with tests and working on its own:
 **Done when** all tests pass, a trial install works from the README, and it has been tried on one real
 Mongoose project, with a note of what it found.
 
-### 0.2.0: easier setup, fewer blind spots
+### 0.2.0: easier setup
 
 In this order:
 
@@ -228,13 +228,13 @@ In this order:
   for the indexes, and builds them again after `dropDatabase()`. Trying 0.1.0 in LibreChat showed that writing this by
   hand is hard and easy to get wrong.
 - README: say clearly that `mongodb-memory-server` downloads MongoDB on the first run, and how to use an installed one.
+
+### 0.3.0: fewer blind spots, better advice
+
 - Find `$lookup` that reads a whole collection.
 - Show the file and line that ran the query.
 - Allow one known query, not only a whole collection.
-- Fixes from what 0.1.0 users report.
-
-### 0.3.0: better advice
-
+- Fixes from what users report.
 - Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.
 - Say when an existing index could be extended, instead of adding one more.
