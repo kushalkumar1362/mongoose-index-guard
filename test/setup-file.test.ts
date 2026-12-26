@@ -1,0 +1,218 @@
+import mongoose, { connect, Schema } from 'mongoose';
+import type { Connection, Mongoose } from 'mongoose';
+import { afterEach, describe, expect, inject, test } from 'vitest';
+import type { IndexGuardOptions } from '../src/index.js';
+import { MissingIndexError } from '../src/index.js';
+import { addGuard, buildIndexes } from '../src/setup.js';
+import type { TestHooks } from '../src/setup.js';
+
+type HookName = keyof TestHooks;
+
+const uri = inject('mongoUri');
+const used: Mongoose[] = [];
+let databases = 0;
+
+// Every test gets its own database, so tests never share data or indexes.
+function database() {
+  databases += 1;
+  return { dbName: `setup_file_${databases}` };
+}
+
+function newMongoose(): Mongoose {
+  const instance = new mongoose.Mongoose();
+  used.push(instance);
+  return instance;
+}
+
+function userSchema(options = {}) {
+  return new Schema({ email: String, name: { type: String, index: true } }, options);
+}
+
+// Saves the functions that addGuard gives to the test runner, so a test can call them itself.
+function guardTests(instance: Mongoose, options: IndexGuardOptions = {}) {
+  const saved = new Map<HookName, () => Promise<void>>();
+  addGuard(instance, options, {
+    beforeEach: (run) => void saved.set('beforeEach', run),
+    afterEach: (run) => void saved.set('afterEach', run),
+    afterAll: (run) => void saved.set('afterAll', run),
+  });
+
+  return async (name: HookName) => {
+    const run = saved.get(name);
+    if (!run) throw new Error(`addGuard did not use ${name}`);
+    await run();
+  };
+}
+
+// Mongoose adds one listener itself when monitorCommands is on. The others are guards.
+function countGuards(client: ReturnType<Connection['getClient']>) {
+  return client.listenerCount('commandStarted') - 1;
+}
+
+function changedMethods(connection: Connection) {
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- only compared, never called
+  return [connection.openUri, connection.close, connection.dropDatabase];
+}
+
+afterEach(async () => {
+  for (const instance of used.splice(0)) {
+    await instance.connection.db?.dropDatabase();
+    await instance.disconnect();
+  }
+});
+
+describe('buildIndexes', () => {
+  test('builds the indexes of every model, also with autoIndex off', async () => {
+    const instance = newMongoose();
+    await instance.connect(uri, database());
+    const User = instance.model('User', userSchema({ autoIndex: false }));
+    const Post = instance.model(
+      'Post',
+      new Schema({ title: { type: String, index: true } }, { autoIndex: false }),
+    );
+
+    await buildIndexes(instance.connection);
+
+    expect(await User.collection.indexExists('name_1')).toBe(true);
+    expect(await Post.collection.indexExists('title_1')).toBe(true);
+  });
+});
+
+describe('addGuard', () => {
+  test('finds a bad query without any setting from the user', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+
+    await run('beforeEach');
+    await User.find({ email: 'a' });
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('accepts a query with an index, also with autoIndex off', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    const User = instance.model('User', userSchema({ autoIndex: false }));
+    await instance.connect(uri, database());
+
+    await User.find({ name: 'Asha' });
+
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('builds the indexes of a model that is added after connecting', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    await instance.connect(uri, database());
+    const User = instance.model('User', userSchema({ autoIndex: false }));
+
+    await run('beforeEach');
+    await User.find({ name: 'Asha' });
+
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('passes the ignore option on', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance, { ignore: ['users'] });
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+
+    await User.find({ email: 'a' });
+
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('does nothing when a test file never connects', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    instance.model('User', userSchema());
+
+    await expect(run('beforeEach')).resolves.toBeUndefined();
+    await expect(run('afterEach')).resolves.toBeUndefined();
+    await expect(run('afterAll')).resolves.toBeUndefined();
+  });
+
+  test('moves to the new client when the tests connect again', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+    const firstClient = instance.connection.getClient();
+    await instance.disconnect();
+    await instance.connect(uri, database());
+
+    await User.find({ email: 'a' });
+
+    expect(countGuards(firstClient)).toBe(0);
+    await expect(run('afterEach')).rejects.toMatchObject({ problems: { length: 1 } });
+  });
+
+  test('listens once when connect is called twice', async () => {
+    const instance = newMongoose();
+    guardTests(instance);
+    const options = database();
+
+    await instance.connect(uri, options);
+    await instance.connect(uri, options);
+
+    expect(countGuards(instance.connection.getClient())).toBe(1);
+  });
+
+  test('waits for the connection when two connects start together', async () => {
+    const instance = newMongoose();
+    guardTests(instance);
+    const options = database();
+
+    await Promise.all([instance.connect(uri, options), instance.connect(uri, options)]);
+
+    expect(countGuards(instance.connection.getClient())).toBe(1);
+  });
+
+  test('puts the original methods back at the end', async () => {
+    const instance = newMongoose();
+    const originals = changedMethods(instance.connection);
+    const run = guardTests(instance);
+    expect(changedMethods(instance.connection)).not.toEqual(originals);
+    await instance.connect(uri, database());
+    const client = instance.connection.getClient();
+
+    await run('afterAll');
+
+    expect(changedMethods(instance.connection)).toEqual(originals);
+    expect(countGuards(client)).toBe(0);
+  });
+
+  test('guards a connection that is already open', async () => {
+    const instance = newMongoose();
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, { ...database(), monitorCommands: true });
+    await User.create({ email: 'a' }); // the collection must exist, or there is nothing to judge
+    const run = guardTests(instance);
+
+    await User.find({ email: 'a' });
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('throws when an open connection does not report its queries', async () => {
+    const instance = newMongoose();
+    await instance.connect(uri, database());
+
+    expect(() => guardTests(instance)).toThrow('{ monitorCommands: true }');
+  });
+
+  test('also guards a connect that is imported by name', async () => {
+    used.push(mongoose);
+    const run = guardTests(mongoose);
+    await connect(uri, database());
+    await mongoose.connection.collection('users').insertOne({ email: 'a' });
+
+    await mongoose.connection.collection('users').find({ email: 'a' }).toArray();
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+    await run('afterAll');
+  });
+});
