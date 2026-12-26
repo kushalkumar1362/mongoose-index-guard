@@ -1,6 +1,7 @@
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose, { connect, Schema } from 'mongoose';
 import type { Connection, Mongoose } from 'mongoose';
-import { afterEach, describe, expect, inject, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 import type { IndexGuardOptions } from '../src/index.js';
 import { MissingIndexError } from '../src/index.js';
 import { addGuard } from '../src/setup.js';
@@ -9,9 +10,23 @@ import { delayNext, delayNextExplain } from './helpers.js';
 
 type HookName = keyof TestHooks;
 
-const uri = inject('mongoUri');
 const used: Mongoose[] = [];
 let databases = 0;
+let server: MongoMemoryServer;
+let uri: string;
+
+// A server has only one place for a delay, and errors.test.ts uses it at the same time.
+// So this file starts its own server.
+beforeAll(async () => {
+  server = await MongoMemoryServer.create({
+    instance: { args: ['--setParameter', 'enableTestCommands=1'] },
+  });
+  uri = server.getUri();
+}, 30_000);
+
+afterAll(async () => {
+  await server.stop();
+});
 
 // Every test gets its own database, so tests never share data or indexes.
 function database() {
