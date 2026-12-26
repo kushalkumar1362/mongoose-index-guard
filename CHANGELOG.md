@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
-## 0.2.0 - Unreleased
+## 0.2.0 - 2026-12-26
 
 - `guardAllTests()` adds the guard to every test file, with one small setup file. Import it from
   `mongoose-index-guard/vitest` or `mongoose-index-guard/jest`. It turns on `monitorCommands` and keeps problems
