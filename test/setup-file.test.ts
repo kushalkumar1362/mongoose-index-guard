@@ -5,6 +5,7 @@ import type { IndexGuardOptions } from '../src/index.js';
 import { MissingIndexError } from '../src/index.js';
 import { addGuard, buildIndexes } from '../src/setup.js';
 import type { TestHooks } from '../src/setup.js';
+import { delayNextExplain } from './helpers.js';
 
 type HookName = keyof TestHooks;
 
@@ -56,7 +57,9 @@ function changedMethods(connection: Connection) {
 
 afterEach(async () => {
   for (const instance of used.splice(0)) {
-    await instance.connection.db?.dropDatabase();
+    // A test can disconnect by itself.
+    if (instance.connection.readyState === mongoose.ConnectionStates.connected)
+      await instance.connection.db?.dropDatabase();
     await instance.disconnect();
   }
 });
@@ -214,5 +217,124 @@ describe('addGuard', () => {
 
     await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
     await run('afterAll');
+  });
+});
+
+describe('cleanup', () => {
+  async function guardedUsers(connectOptions = {}) {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    const User = instance.model('User', userSchema({ autoIndex: false }));
+    await instance.connect(uri, { ...database(), ...connectOptions });
+    await run('beforeEach');
+    return { instance, run, User };
+  }
+
+  test('keeps a problem when the test drops the database', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await User.find({ email: 'a' });
+    await instance.connection.dropDatabase();
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('finishes an open check before it drops the database', async () => {
+    const { instance, run, User } = await guardedUsers({ appName: 'slow_drop' });
+    await delayNextExplain(instance.connection, 'slow_drop');
+
+    await User.find({ email: 'a' });
+    await instance.connection.dropDatabase();
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('builds the indexes again after a drop', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await instance.connection.dropDatabase();
+
+    expect(await User.collection.indexExists('name_1')).toBe(true);
+    await User.find({ name: 'Asha' });
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('reports the problems from before and after a drop', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await User.find({ email: 'a' });
+    await instance.connection.dropDatabase();
+    await User.find({ email: 'a' }).sort({ name: 1 }).hint({ $natural: 1 });
+
+    const error: unknown = await run('afterEach').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(MissingIndexError);
+    expect((error as MissingIndexError).problems).toHaveLength(2);
+    expect((error as MissingIndexError).message).toContain('userSchema.index({ email: 1 })');
+    expect((error as MissingIndexError).message).toContain(
+      'userSchema.index({ email: 1, name: 1 })',
+    );
+  });
+
+  test('reports the same problem once, also with a drop in between', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await User.find({ email: 'a' });
+    await instance.connection.dropDatabase();
+    await User.find({ email: 'b' });
+
+    await expect(run('afterEach')).rejects.toMatchObject({ problems: { length: 1 } });
+  });
+
+  test('keeps a problem when the test disconnects', async () => {
+    const { instance, run, User } = await guardedUsers({ appName: 'slow_close_bad' });
+    await delayNextExplain(instance.connection, 'slow_close_bad');
+
+    await User.find({ email: 'a' });
+    await instance.disconnect();
+
+    await expect(run('afterEach')).rejects.toBeInstanceOf(MissingIndexError);
+  });
+
+  test('gives no false alarm when the test disconnects', async () => {
+    const { instance, run, User } = await guardedUsers({ appName: 'slow_close_good' });
+    await delayNextExplain(instance.connection, 'slow_close_good');
+
+    await User.find({ name: 'Asha' });
+    await instance.disconnect();
+
+    await expect(run('afterEach')).resolves.toBeUndefined();
+  });
+
+  test('reports a late problem at the end, and still puts the methods back', async () => {
+    const instance = newMongoose();
+    const originals = changedMethods(instance.connection);
+    const run = guardTests(instance);
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+
+    await User.find({ email: 'a' });
+
+    await expect(run('afterAll')).rejects.toBeInstanceOf(MissingIndexError);
+    expect(changedMethods(instance.connection)).toEqual(originals);
+  });
+
+  test('says which model has an index that cannot be built, without the value', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance);
+    await instance.connect(uri, database());
+    const secret = { email: 'secret@example.com' };
+    await instance.connection.collection('users').insertMany([{ ...secret }, { ...secret }]);
+    instance.model(
+      'User',
+      new Schema({ email: { type: String, unique: true } }, { autoIndex: false }),
+    );
+
+    const error = (await run('beforeEach').catch((reason: unknown) => reason)) as Error;
+
+    expect(error.message).toBe(
+      'mongoose-index-guard: could not build the indexes of User: DuplicateKey',
+    );
   });
 });
