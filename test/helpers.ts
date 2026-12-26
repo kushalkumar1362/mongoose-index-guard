@@ -13,14 +13,18 @@ export async function connect(name: string): Promise<mongoose.Connection> {
   return connection;
 }
 
-// Makes the real MongoDB answer the next explain late. Only for connections with this name.
-export async function delayNextExplain(connection: mongoose.Connection, name: string) {
+export function delayNextExplain(connection: mongoose.Connection, name: string) {
+  return delayNext(connection, name, 'explain');
+}
+
+// Makes the real MongoDB answer the next command late. Only for connections with this name.
+export async function delayNext(connection: mongoose.Connection, name: string, command: string) {
   await connection
     .getClient()
     .db('admin')
     .command({
       configureFailPoint: 'failCommand',
       mode: { times: 1 },
-      data: { failCommands: ['explain'], blockConnection: true, blockTimeMS: 300, appName: name },
+      data: { failCommands: [command], blockConnection: true, blockTimeMS: 300, appName: name },
     });
 }

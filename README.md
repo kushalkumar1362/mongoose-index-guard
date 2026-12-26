@@ -97,7 +97,8 @@ With **Mongoose 9**, Jest needs [one more setting](#jest-with-mongoose-9).
 Now a test fails when one of its queries has no index to use. The setup also:
 
 - turns on `monitorCommands`, which the guard needs
-- builds the indexes of your models before each test, and again after `mongoose.connection.dropDatabase()`
+- checks a bad-looking query again after the test, with all indexes of that collection built, so a missing index in the
+  test database gives no false alarm
 - checks the queries before your tests drop the database or disconnect, so the cleanup cannot hide a problem
 
 To leave some collections alone, pass `ignore`: `guardAllTests(mongoose, { ignore: ['settings'] })`.
@@ -105,8 +106,8 @@ To leave some collections alone, pass `ignore`: `guardAllTests(mongoose, { ignor
 **Good to know**
 
 - Only `mongoose.connect()` is guarded. For `mongoose.createConnection()`, use the guard [by hand](#use-it-by-hand).
-- Indexes are built even when your schema has `autoIndex: false`. Without them, every query would look bad.
-- After `dropDatabase()`, the collections of your models exist again, but they are empty.
+- To check a bad-looking query again, the setup builds the indexes of its collection in the test database, even when your
+  schema has `autoIndex: false`.
 - If test files run at the same time, give each file its own database. Otherwise one file can drop the data of another,
   and a problem can be missed.
 
