@@ -80,7 +80,7 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 
 ### Index suggestions
 
-- Supported: plain values, `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, and sort.
+- Supported: plain values, `$eq`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, and sort, also inside `$and`.
 - Everything else, such as `$or`, `$regex` and `$where`: report the problem with no suggestion. No advice is
   better than wrong advice.
 - Example: `find({ status: 'open', age: { $gt: 18 } }).sort({ createdAt: -1 })` gives
@@ -131,6 +131,20 @@ What this taught us:
 14. Mongoose 9 in Jest needs `NODE_OPTIONS=--experimental-vm-modules`, because MongoDB driver 7 uses
     `import('os')`. Without it, connecting ends in a timeout, also without our package. Mongoose 8 is fine.
 
+### Trial on a real project
+
+On 26 December 2026 the package ran inside the tests of
+[LibreChat](https://github.com/LibreChat-AI/LibreChat) (`packages/data-schemas`, commit 9470709, Mongoose 9, Jest).
+
+- 171 test files with a real MongoDB. The guard saw 4,056 tests.
+- It reported 1,693 problems. 1,401 were in files that turn index building off (`autoIndex: false`), so the indexes
+  were missing only in the test. Most of the rest were queries written only for the tests.
+- Checked again in a clean database with all indexes built: `presets` by `user`, and `tokens` by `token`, read the
+  whole collection in application code. The suggested index fixed the token query.
+- `dropDatabase()` before each test removes the indexes and gives false alarms. The README warns about it.
+- The token query got no suggestion at first, because its simple conditions were inside `$and`. This is fixed.
+- Tests that count driver events also see our `explain` commands.
+
 ## 5. What can go wrong
 
 | Case                                  | What we do                                                      |
@@ -157,9 +171,13 @@ What this taught us:
 | Ship ES modules and CommonJS             | Many Jest projects use `require` and cannot load ES modules                   |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
-**Similar tools:** an earlier search found one close package, which only shows warnings and was last
-published in 2020. A short npm search on 25 December 2026 found no other. The name `mongoose-index-guard`
-was free that day. Check both again before publishing.
+**Similar tools** (npm search, 26 December 2026; check again before publishing):
+
+- `mongoose-lens` (first published in May 2026) reports slow queries while an app runs, and suggests an index. It
+  explains a query only when it is slower than a time limit, 200 ms by default. With tiny test data, bad queries stay
+  under such a limit. Our job is different: fail the test, whatever the time.
+- `mongoose-query-logger` shows warnings only and was last published in 2020.
+- The name `mongoose-index-guard` is free.
 
 ## 7. Tools
 
@@ -211,6 +229,7 @@ Mongoose project, with a note of what it found.
 
 ### 0.3.0: better advice
 
+- Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.
 - Say when an existing index could be extended, instead of adding one more.
 - Setup helpers for Vitest and Jest, if people find the setup hard.

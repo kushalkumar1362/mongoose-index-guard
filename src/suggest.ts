@@ -17,7 +17,7 @@ export function suggestIndex(filter: Fields, sort?: unknown): Index | null {
   const exact: string[] = [];
   const range: string[] = [];
 
-  for (const [field, value] of Object.entries(filter)) {
+  for (const [field, value] of conditionsIn(filter)) {
     if (field.startsWith('$')) return null; // $or, $where and so on
     const kind = kindOf(value);
     if (kind === null) return null;
@@ -51,4 +51,20 @@ function kindOf(value: unknown): 'exact' | 'range' | null {
   if (operators.every((name) => EXACT.has(name))) return 'exact';
   if (operators.every((name) => RANGE.has(name))) return 'range';
   return null;
+}
+
+// { a: 1, $and: [{ b: 2 }] } means the same as { a: 1, b: 2 }.
+function conditionsIn(filter: Fields): [string, unknown][] {
+  const pairs: [string, unknown][] = [];
+
+  for (const [key, value] of Object.entries(filter)) {
+    if (key === '$and') {
+      for (const part of value as Fields[]) {
+        pairs.push(...conditionsIn(part));
+      }
+    } else {
+      pairs.push([key, value]);
+    }
+  }
+  return pairs;
 }

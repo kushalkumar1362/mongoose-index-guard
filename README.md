@@ -128,7 +128,7 @@ queries in a transaction.
 
 Queries without a filter, such as `User.find()`, are skipped, because reading everything is what they ask for.
 
-**Suggestions** are given for exact values, `$in`, ranges and sort. For anything else, such as `$or` or `$regex`,
+**Suggestions** are given for exact values, `$in`, ranges and sort, also inside `$and`. For anything else, such as `$or` or `$regex`,
 the problem is reported without a suggestion. The schema name in the message is a guess: the model `User` becomes
 `userSchema`. Check a suggestion before you add it, because every index also makes writes a little slower.
 
@@ -140,8 +140,16 @@ the problem is reported without a suggestion. The schema name in the message is 
 - An aggregate that does not start with `$match` is skipped.
 - A sort without an index, which happens in memory, is not reported.
 - If tests run in parallel on one connection, a problem can show up in the wrong test.
+- A partial index is used only when the query repeats its condition. The query is reported correctly, but the message
+  does not tell you that a similar index exists.
+- If your own tests listen to `commandStarted`, they also see our `explain` commands.
 - If a test sends a query that MongoDB refuses on purpose, `check()` rejects, because it could not be checked.
 - It is made for tests. Do not use it in production, because it sends an extra command for every query.
+
+## Similar tools
+
+[mongoose-lens](https://www.npmjs.com/package/mongoose-lens) reports slow queries while your app runs. Use it to watch a
+running app. Use `mongoose-index-guard` to fail a test before the query gets there.
 
 ## License
 

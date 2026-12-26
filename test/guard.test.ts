@@ -143,3 +143,9 @@ test('keeps two queries apart when they need different indexes', async () => {
 
   await expect(guard.check()).rejects.toMatchObject({ problems: { length: 2 } });
 });
+
+test('suggests an index for conditions inside $and', async () => {
+  await models().User.find({ $and: [{ email: 'a' }] });
+
+  await expect(guard.check()).rejects.toThrow('userSchema.index({ email: 1 })');
+});

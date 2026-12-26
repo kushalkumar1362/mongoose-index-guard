@@ -48,6 +48,39 @@ describe('suggestIndex', () => {
     expect(suggestIndex({ age: { $gt: 18 } }, { age: -1 })).toEqual({ age: -1 });
   });
 
+  test('reads simple conditions inside $and like a normal filter', () => {
+    expect(suggestIndex({ $and: [{ token: 'x' }] })).toEqual({ token: 1 });
+
+    // The range comes first here, but the exact match must still lead the index.
+    const filter = { $and: [{ age: { $gt: 18 } }, { status: 'open' }] };
+    expect(inOrder(suggestIndex(filter, { createdAt: -1 }))).toEqual([
+      ['status', 1],
+      ['createdAt', -1],
+      ['age', 1],
+    ]);
+  });
+
+  test('joins $and with the fields next to it, also when nested', () => {
+    const filter = { age: { $gt: 18 }, $and: [{ status: 'open' }, { $and: [{ city: 'Delhi' }] }] };
+
+    expect(inOrder(suggestIndex(filter))).toEqual([
+      ['status', 1],
+      ['city', 1],
+      ['age', 1],
+    ]);
+  });
+
+  test('names a field once when $and repeats it', () => {
+    expect(suggestIndex({ $and: [{ age: { $gt: 18 } }, { age: { $lt: 65 } }] })).toEqual({
+      age: 1,
+    });
+  });
+
+  test('gives no advice when one condition inside $and is not simple', () => {
+    expect(suggestIndex({ $and: [{ a: 1 }, { $or: [{ b: 1 }, { c: 1 }] }] })).toBeNull();
+    expect(suggestIndex({ $and: [{ a: 1 }, { name: /asha/ }] })).toBeNull();
+  });
+
   test('gives no advice when it is not sure', () => {
     expect(suggestIndex({ $or: [{ a: 1 }, { b: 1 }] })).toBeNull();
     expect(suggestIndex({ status: 'open', $or: [{ a: 1 }, { b: 1 }] })).toBeNull();
