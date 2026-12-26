@@ -17,6 +17,9 @@ jobs:
     name: Lint, types and build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MONGOMS_VERSION: 9.0.9 # the package check needs MongoDB too
+      MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.mongodb
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -24,11 +27,18 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/cache@v6
+        with:
+          path: .mongodb
+          key: mongodb-${{ runner.os }}-9.0.9
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test:package
+      - run: pnpm test:package
+        env:
+          MONGOOSE: 8
 
   test:
     name: Node ${{ matrix.node }}, Mongoose ${{ matrix.mongoose }}, MongoDB ${{ matrix.mongodb }}
