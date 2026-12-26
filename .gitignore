@@ -3,3 +3,8 @@ dist/
 coverage/
 *.tgz
 .env*
+
+# private agent settings and notes
+CLAUDE.local.md
+.claude/settings.local.json
+.code-review-graph/
