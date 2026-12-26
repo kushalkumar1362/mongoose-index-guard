@@ -29,7 +29,7 @@ example with
 
 ## Use
 
-This example uses Vitest. With Jest, remove the `vitest` import.
+This example uses Vitest. For Jest, see [Jest](#jest) below.
 
 ```ts
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -46,7 +46,7 @@ beforeAll(async () => {
   await mongoose.connect(server.getUri(), { monitorCommands: true }); // the guard needs this
   await Promise.all(Object.values(mongoose.models).map((model) => model.init())); // indexes are ready
   guard = indexGuard(mongoose.connection);
-});
+}, 60_000); // the first run downloads MongoDB
 
 afterEach(async () => {
   try {
@@ -74,6 +74,23 @@ Three things matter:
 2. **Wait for `model.init()`.** While an index is still being built, a good query can look bad.
 3. **Call `check()` before the cleanup, and clean up with `deleteMany()`.** Dropping a collection or the database
    also drops its indexes, and it can hide a problem.
+
+### Jest
+
+Remove the `vitest` import from the example. Both `import` and `require` work.
+
+With **Mongoose 9**, start Jest with this setting. Without it, Jest blocks a part of the MongoDB driver, and
+connecting ends in a timeout. Mongoose 8 does not need it.
+
+```
+NODE_OPTIONS=--experimental-vm-modules npx jest
+```
+
+In PowerShell, run `$env:NODE_OPTIONS = '--experimental-vm-modules'` first, then `npx jest`.
+
+### TypeScript
+
+Install `@types/node` too. Without it, TypeScript does not accept `monitorCommands`.
 
 ## API
 

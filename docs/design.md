@@ -127,8 +127,9 @@ What this taught us:
     `{ stage: 'COLLSCAN' }` would look like a plan step there.
 
 12. All tests also pass on MongoDB 8.0.40 and 9.0.9, with Mongoose 8 and 9 (26 December 2026).
-
-Not tested yet: Jest.
+13. Jest without ES modules cannot load a package that has only ES modules, so we also build CommonJS.
+14. Mongoose 9 in Jest needs `NODE_OPTIONS=--experimental-vm-modules`, because MongoDB driver 7 uses
+    `import('os')`. Without it, connecting ends in a timeout, also without our package. Mongoose 8 is fine.
 
 ## 5. What can go wrong
 
@@ -153,6 +154,7 @@ Not tested yet: Jest.
 | Fail the test, not only warn             | Warnings get ignored                                                          |
 | Work with any test runner                | `check()` just rejects, so Vitest, Jest and `node:test` need no special code  |
 | Mongoose first, plain driver maybe later | The suggestion can be a line the developer pastes into the schema             |
+| Ship ES modules and CommonJS             | Many Jest projects use `require` and cannot load ES modules                   |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
 **Similar tools:** an earlier search found one close package, which only shows warnings and was last
@@ -165,7 +167,7 @@ Latest versions on 25 December 2026. Check again at the start.
 
 - Node 22 and 24 for development (24.11 or newer, `tsdown` needs it), pnpm, TypeScript 6.0, strict mode.
 - Vitest 5.1 and `mongodb-memory-server` 12.1.
-- `tsdown` 0.23 to build. ES modules with types.
+- `tsdown` 0.23 to build. ES modules and CommonJS, both with types.
 - Mongoose as peer dependency: `^8 || ^9`. Keep 8 only if its tests pass.
 - ESLint, Prettier, husky, commitlint, and GitHub Actions.
 - MIT license, with a `LICENSE` file.
@@ -174,6 +176,7 @@ Latest versions on 25 December 2026. Check again at the start.
 
 - Unit tests for `command`, `plan`, `suggest` and `message`, using real plans saved from MongoDB.
 - Tests with a real MongoDB for `guard`: every row in section 4 and every row in section 5.
+- The built package: load it by name with `require` and `import`, because the other tests use `src`.
 - No false alarms: a group of queries with good indexes must all pass.
 - GitHub Actions: Node 22 and 24, Mongoose 8 and 9, and the two newest major MongoDB versions.
 - Before each release: `npm pack`, install the file in an empty project, and follow the README.
