@@ -1,6 +1,6 @@
 # Design: mongoose-index-guard
 
-Status: approved on 25 December 2026. Version 0.1.0 is ready.
+Status: approved on 25 December 2026. Version 0.1.0 was published on 26 December 2026.
 
 ## 1. Why
 
@@ -220,8 +220,14 @@ Build order, each step with tests and working on its own:
 **Done when** all tests pass, a trial install works from the README, and it has been tried on one real
 Mongoose project, with a note of what it found.
 
-### 0.2.0: fewer blind spots
+### 0.2.0: easier setup, fewer blind spots
 
+In this order:
+
+- A ready-made setup for Jest and Vitest that adds the guard to every test file. It turns on `monitorCommands`, waits
+  for the indexes, and builds them again after `dropDatabase()`. Trying 0.1.0 in LibreChat showed that writing this by
+  hand is hard and easy to get wrong.
+- README: say clearly that `mongodb-memory-server` downloads MongoDB on the first run, and how to use an installed one.
 - Find `$lookup` that reads a whole collection.
 - Show the file and line that ran the query.
 - Allow one known query, not only a whole collection.
@@ -232,7 +238,6 @@ Mongoose project, with a note of what it found.
 - Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.
 - Say when an existing index could be extended, instead of adding one more.
-- Setup helpers for Vitest and Jest, if people find the setup hard.
 
 ### 1.0.0: stable
 
