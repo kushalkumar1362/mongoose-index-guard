@@ -27,9 +27,93 @@ You need Node 22 or newer, Mongoose 8 or 9, and tests that use a real MongoDB (t
 example with
 [mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server).
 
+### The first run downloads MongoDB
+
+This is about `mongodb-memory-server`, not about this package. On the first run it downloads a MongoDB program and keeps
+it for later. So the first run is slow, needs the internet, and can hit the time limit of your tests. Give the
+`beforeAll` that starts the server more time, for example 60 seconds.
+
+To use a MongoDB that is already installed, and download nothing, set two environment variables before you run the tests:
+
+| Variable                | Value                                |
+| ----------------------- | ------------------------------------ |
+| `MONGOMS_SYSTEM_BINARY` | The full path of `mongod`            |
+| `MONGOMS_VERSION`       | Its version, from `mongod --version` |
+
+```
+# macOS and Linux
+export MONGOMS_SYSTEM_BINARY=/usr/local/bin/mongod
+export MONGOMS_VERSION=8.2.1
+
+# Windows PowerShell
+$env:MONGOMS_SYSTEM_BINARY = 'C:/Program Files/MongoDB/Server/8.2/bin/mongod.exe'
+$env:MONGOMS_VERSION = '8.2.1'
+```
+
+Your own databases are safe: only the program is used, and every run starts a new, temporary database.
+
 ## Use
 
-This example uses Vitest. For Jest, see [Jest](#jest) below.
+Add one setup file, and every test file that calls `mongoose.connect()` is guarded. You do not change your tests.
+
+**Vitest** (3, 4 or 5)
+
+```ts
+// guard.setup.ts
+import mongoose from 'mongoose';
+import { guardAllTests } from 'mongoose-index-guard/vitest';
+
+guardAllTests(mongoose);
+```
+
+```ts
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: { setupFiles: ['./guard.setup.ts'] },
+});
+```
+
+**Jest**
+
+```js
+// guard.setup.js
+const mongoose = require('mongoose');
+const { guardAllTests } = require('mongoose-index-guard/jest');
+
+guardAllTests(mongoose);
+```
+
+```js
+// jest.config.js
+module.exports = {
+  setupFilesAfterEnv: ['<rootDir>/guard.setup.js'],
+};
+```
+
+With **Mongoose 9**, Jest needs [one more setting](#jest-with-mongoose-9).
+
+Now a test fails when one of its queries has no index to use. The setup also:
+
+- turns on `monitorCommands`, which the guard needs
+- builds the indexes of your models before each test, and again after `mongoose.connection.dropDatabase()`
+- checks the queries before your tests drop the database or disconnect, so the cleanup cannot hide a problem
+
+To leave some collections alone, pass `ignore`: `guardAllTests(mongoose, { ignore: ['settings'] })`.
+
+**Good to know**
+
+- Only `mongoose.connect()` is guarded. For `mongoose.createConnection()`, use the guard [by hand](#use-it-by-hand).
+- Indexes are built even when your schema has `autoIndex: false`. Without them, every query would look bad.
+- After `dropDatabase()`, the collections of your models exist again, but they are empty.
+- If test files run at the same time, give each file its own database. Otherwise one file can drop the data of another,
+  and a problem can be missed.
+
+### Use it by hand
+
+For one test file, for another test runner, or for `createConnection()`. This example uses Vitest. For Jest, remove the
+`vitest` import. Both `import` and `require` work.
 
 ```ts
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -75,11 +159,9 @@ Three things matter:
 3. **Call `check()` before the cleanup, and clean up with `deleteMany()`.** Dropping a collection or the database
    also drops its indexes, and it can hide a problem.
 
-### Jest
+### Jest with Mongoose 9
 
-Remove the `vitest` import from the example. Both `import` and `require` work.
-
-With **Mongoose 9**, start Jest with this setting. Without it, Jest blocks a part of the MongoDB driver, and
+Start Jest with this setting. Without it, Jest blocks a part of the MongoDB driver, and
 connecting ends in a timeout. Mongoose 8 does not need it.
 
 ```
@@ -90,9 +172,14 @@ In PowerShell, run `$env:NODE_OPTIONS = '--experimental-vm-modules'` first, then
 
 ### TypeScript
 
-Install `@types/node` too. Without it, TypeScript does not accept `monitorCommands`.
+When you use the guard by hand, install `@types/node` too. Without it, TypeScript does not accept `monitorCommands`.
 
 ## API
+
+### `guardAllTests(mongoose, options?)`
+
+From `mongoose-index-guard/vitest` or `mongoose-index-guard/jest`. Call it once, in a setup file. It takes the same
+options as `indexGuard`.
 
 ### `indexGuard(connection, options?)`
 

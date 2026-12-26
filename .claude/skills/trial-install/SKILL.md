@@ -25,15 +25,20 @@ broken for Jest users. This check finds that kind of problem.
 
    Each one also needs `mongodb-memory-server` and the packed file.
 
-4. Copy the example from the README. For Jest, remove the `vitest` import and the types, and use `require`. Add a `User`
-   model with an `email` field.
-5. Run each project twice:
+4. Make two tests in each project, and add a `User` model with an `email` field:
+   - **By hand:** copy the example from "Use it by hand" in the README. For Jest, remove the `vitest` import and the types,
+     and use `require`.
+   - **Setup file:** copy the setup file and the config from "Use" in the README. The test file must not mention the guard.
+     It connects, runs `User.findOne({ email })`, and calls `dropDatabase()` in `afterEach`.
+
+   Run them apart, because the setup file would also guard the first test.
+5. Run each test twice:
    - **Without an index on `email`**: the test must fail and suggest `userSchema.index({ email: 1 })`.
    - **With `index: true` on `email`**: the test must pass.
 
 ## Report
 
-Show a table with both results for each project. A failure in the "without an index" run is the correct result, so say
+Show a table with all four results for each project. A failure in the "without an index" run is the correct result, so say
 that clearly. If the README example needed any other change to work, fix the README.
 
 Do not publish. The maintainer does that.

@@ -27,7 +27,12 @@ and the future goals. When a decision changes, update that file in the same comm
 driver event -> command.ts -> explain (guard.ts) -> plan.ts -> suggest.ts -> message.ts
 ```
 
-Only `guard.ts` talks to MongoDB. The other files are plain functions, so their tests need no database.
+```
+vitest.ts or jest.ts (the hooks of the runner) -> setup.ts -> guard.ts
+```
+
+Only `guard.ts` and `setup.ts` talk to MongoDB. The other files are plain functions, so their tests need no database.
+`pnpm test` does not load `vitest.ts` and `jest.ts`. Only `pnpm test:package` runs them, with the real test runners.
 
 ## Rules
 
