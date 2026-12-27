@@ -146,7 +146,7 @@ What this taught us:
 1. **`bulkWrite` cannot be explained as one command:** "explained write batches must be of size 1". Split
    `updates` and `deletes`, and explain each item alone.
 2. **`$lookup` hides its problem.** There is no `COLLSCAN`. The plan has `EQ_LOOKUP` with
-   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.3.0.
+   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.4.0.
 3. **Cleanup can hide a problem.** After the collection is dropped, the plan is only `EOF`. That is why the
    explain starts at once and `check()` must run before cleanup.
 4. **Our own `explain` also causes an event**, named `explain`. The list of allowed commands skips it.
@@ -294,14 +294,20 @@ In this order:
   hand is hard and easy to get wrong.
 - README: say clearly that `mongodb-memory-server` downloads MongoDB on the first run, and how to use an installed one.
 
-### 0.3.0: fewer blind spots, better advice
+### 0.3.0: safer releases, easier to adopt
 
-- First: release by pushing a tag. GitHub Actions checks that the tag, `package.json` and the changelog have the same
+In this order:
+
+- Release by pushing a tag. GitHub Actions checks that the tag, `package.json` and the changelog have the same
   version, runs all checks, waits for the maintainer's approval, publishes to npm with trusted publishing (no stored
   token), and creates the GitHub release from `CHANGELOG.md`.
+- Show the file and line that ran the query. No line is better than a wrong line.
+- Allow one known query, not only a whole collection. A project with many old problems can then start to use the guard
+  and fix them one by one.
+
+### 0.4.0: fewer blind spots, better advice
+
 - Find `$lookup` that reads a whole collection.
-- Show the file and line that ran the query.
-- Allow one known query, not only a whole collection.
 - Fixes from what users report.
 - Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.
