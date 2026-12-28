@@ -2,6 +2,14 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 0.3.0 - unreleased
+
+- The message shows the file and line that made the query, for example `at src/user.service.ts:12`. If the line is not
+  certain, it shows none. `error.problems` has the same in `places`.
+- The `allow` option leaves one known query alone, not only a whole collection. Copy the line from the message:
+  `allow: ['tokens.find({ email: ? })']`. So a project with many old problems can start now and fix them one by one.
+- Releases are now published by GitHub Actions, with provenance: npm shows which commit the package was built from.
+
 ## 0.2.0 - 2026-12-26
 
 - `guardAllTests()` adds the guard to every test file, with one small setup file. Import it from

@@ -27,7 +27,10 @@ In every test file, with one setup file:
 import mongoose from 'mongoose';
 import { guardAllTests } from 'mongoose-index-guard/vitest'; // or /jest
 
-guardAllTests(mongoose, { ignore: ['settings'] });
+guardAllTests(mongoose, {
+  ignore: ['settings'], // a whole collection
+  allow: ['tokens.find({ email: ? })'], // one known query, copied from the message
+});
 ```
 
 Or by hand, in one test file:
@@ -47,6 +50,7 @@ afterAll(() => guard.stop());
 1 query reads a whole collection:
 
   users.find({ email: ? })
+  at src/user.service.ts:12
   Add this index: userSchema.index({ email: 1 })
 ```
 
@@ -56,9 +60,10 @@ afterAll(() => guard.stop());
 | ----------------------------------- | -------------------------------------------------------------------------- |
 | `indexGuard(connection, options?)`  | Starts listening. Throws if not connected or if `monitorCommands` is off.  |
 | `options.ignore`                    | Collection names to leave alone. Default: none.                            |
+| `options.allow`                     | Known queries to leave alone, copied from the message. Default: none.      |
 | `guard.check()`                     | Waits for open checks. Rejects with `MissingIndexError`, or resolves.      |
 | `guard.stop()`                      | Stops listening. Safe to call twice.                                       |
-| `MissingIndexError`                 | Has `problems`: collection, command, field names, suggestion or `null`.    |
+| `MissingIndexError`                 | Has `problems`: collection, command, field names, suggestion, places.      |
 | `guardAllTests(mongoose, options?)` | From `/vitest` or `/jest`. Guards `mongoose.connect()` in every test file. |
 
 `check()` always clears its list, so one bad test does not fail the next one.
@@ -71,13 +76,26 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 
 1. **Listen** to `commandStarted` on `connection.getClient()`.
 2. **Filter.** Keep `find`, `count`, `distinct`, `aggregate`, `update`, `delete` and `findAndModify`. Skip
-   ignored collections and queries with an empty filter, because reading everything is what they ask for.
+   ignored collections, allowed queries, and queries with an empty filter, because reading everything is what they ask for.
 3. **Explain** at once, without waiting for `check()`. Copy the command, remove the session fields, and
    run `explain` with `queryPlanner`. That plans the query and does not run it.
 4. **Judge.** Search the whole winning plan. A `COLLSCAN` step is a problem. Skip `rejectedPlans`,
    and skip `command`, `parsedQuery` and `filter`, because they repeat the user's query.
 5. **Suggest** an index: exact matches first, then sort fields, then ranges.
-6. **Report** each different problem once.
+6. **Report** each different problem once, with all the places that made it.
+
+### The file and line
+
+`src/trace.ts` wraps the query methods of Mongoose while a guard runs. The last `stop()` puts them back.
+
+1. When a query is **made**, save the stack trace. The user's line is always in it then.
+2. When it **runs**, carry this note through every `await` with `AsyncLocalStorage`.
+3. When the driver **sends** the command, compare the collection and the field names with the note. A call to the driver inside
+   of a hook must not get the line of the query around it.
+4. Only for a query that is reported, `src/place.ts` finds the first line that is not in a library. It opens the file and looks
+   if the name of the called method is really at that line and column. If anything does not match, there is no line.
+
+A query that Mongoose makes itself, for example for `populate`, gets the place of the query around it.
 
 ### The setup file
 
@@ -109,6 +127,9 @@ building. So the setup judges a query in two steps:
 | `src/plan.ts`    | Find a whole-collection read in a plan                 | no                    |
 | `src/suggest.ts` | Filter and sort to an index, or `null`                 | no                    |
 | `src/message.ts` | Problems to readable text                              | no                    |
+| `src/allow.ts`   | Read the `allow` list, and find a query in it          | no                    |
+| `src/trace.ts`   | Note where Mongoose makes a query, and carry the note  | yes                   |
+| `src/place.ts`   | The text of a stack trace to `file:line`, or nothing   | no                    |
 | `src/setup.ts`   | All the logic of the setup file                        | yes                   |
 | `src/vitest.ts`  | `guardAllTests()` with the hooks of Vitest             | yes                   |
 | `src/jest.ts`    | `guardAllTests()` with the hooks of Jest               | yes                   |
@@ -203,6 +224,30 @@ On 26 December 2026 `guardAllTests()` ran in the same LibreChat tests, next to a
 - Tests that count driver events still fail, because they also see our `explain` commands. The README says so.
 - On a busy PC, `mongodb-memory-server` sometimes could not start in 10 seconds. That also happened in our own tests.
 
+### The file and line
+
+Tried on 27 December 2026: 50 ways to write a query (111 queries), Mongoose 8.24.15 and 9.13.6, Vitest 3.2.7, 4.1.12 and 5.1.2,
+and Jest 30.5.2 with Babel, ts-jest and SWC, with and without coverage.
+
+- The stack trace when the driver **sends** the command is not usable. For `return User.findOne()` in an async function it
+  shows the caller. LibreChat has at least 64 such lines.
+- The stack trace when the query is **made** gave no wrong line in all 18 setups. 101 or 102 of the 111 queries got a line.
+- No line: cursors, calls to the driver, a method name in a variable, and `save()`. With Mongoose 8 also queries made before
+  connecting.
+- A Jest transform without source maps gave 1 wrong line of 111. Normal errors have wrong lines there too.
+
+### Trial of 0.3.0
+
+On 27 and 28 December 2026 in the same LibreChat tests, with our setup file and config outside of LibreChat.
+
+- 8 test files, 343 tests: the same failures and the same queries as 0.2.0. Every line that was shown has a call on it. The
+  queries without a line were calls to the driver.
+- `token.spec.ts` took 16.1 s with 0.2.0 and with 0.3.0 (median, run in turns), and 9.1 s without a guard.
+- A test with only bad queries was 38% slower at first, because every bad query opened the source file again. Now each file is
+  read once, and this worst case is 11 to 15% slower than 0.2.0.
+- 29 of the 59 tests in `token.spec.ts` failed because of 8 queries. With these 8 lines in `allow` all tests passed. Without one
+  of them, only its 6 tests failed.
+
 ## 5. What can go wrong
 
 | Case                                  | What we do                                                                    |
@@ -217,6 +262,9 @@ On 26 December 2026 `guardAllTests()` ran in the same LibreChat tests, next to a
 | Private data in a query               | Messages and errors have field names only                                     |
 | An index cannot be built              | "Could not check", with the model name and MongoDB's short code, not its text |
 | Setup in Jest's `setupFiles`          | Throw and say to use `setupFilesAfterEnv`                                     |
+| The line of a query is not certain    | Show no line. No line is better than a wrong line                             |
+| Another library also wraps Mongoose   | `stop()` puts a method back only if it is still ours                          |
+| An `allow` entry cannot be read       | Throw at the start, with its position. Never repeat it, it can hold a value   |
 
 ## 6. Decisions
 
@@ -233,6 +281,12 @@ On 26 December 2026 `guardAllTests()` ran in the same LibreChat tests, next to a
 | One import path for each test runner     | Vitest has no global hooks, and Jest users do not have `vitest` installed     |
 | Build indexes only for a doubtful query  | With 86 models, building all of them made a test about 4 times slower         |
 | The setup guards only `connect()`        | Almost all tests use it. For `createConnection()` there is `indexGuard()`     |
+| Note the place when a query is made      | Later the stack shows who waits for the query, not who made it                |
+| `allow` takes the text of the message    | Easy to copy, and it works for every query, also when the line is not known   |
+| Not a comment above the query            | It needs the line, and puts words for a test tool into the application        |
+| Not a file that a command writes         | Test files run at the same time and would all write to it. Maybe later        |
+| Release from GitHub Actions              | No npm token is stored, and npm shows which commit the package comes from     |
+| Build and publish in different jobs      | Code from other packages never runs with the right to publish                 |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
 **Similar tools** (npm search, 26 December 2026; check again before publishing):
@@ -259,7 +313,7 @@ Latest versions on 25 December 2026. Check again at the start.
 - Unit tests for `command`, `plan`, `suggest` and `message`, using real plans saved from MongoDB.
 - Tests with a real MongoDB for `guard`: every row in section 4 and every row in section 5.
 - The built package: load it by name with `require` and `import`, because the other tests use `src`. Also run two small
-  projects in `test/runners` with the real Vitest and Jest.
+  projects in `test/runners` with the real Vitest and Jest, and check the line in the message.
 - No false alarms: a group of queries with good indexes must all pass.
 - GitHub Actions: Node 22 and 24, Mongoose 8 and 9, and the two newest major MongoDB versions.
 - Before each release: `npm pack`, install the file in an empty project, and follow the README.
@@ -320,12 +374,24 @@ In this order:
 
 Versions follow semantic versioning. Each release has a `CHANGELOG.md` entry and a GitHub release.
 
+### How to release
+
+1. Set the version in `package.json` and the date in `CHANGELOG.md`, and merge to `master`.
+2. Push the tag, for example `v0.3.0`. This starts `.github/workflows/release.yml`.
+3. When all checks are green, the maintainer approves the environment `npm` on GitHub. The package is then published, and the
+   GitHub release is created.
+
+npm trusts only this repository, this workflow file and this environment. If one of these names changes, change it on npmjs.com
+too.
+
 ## 10. Future goals
 
 Ideas, not promises. Start one only when a user needs it.
 
 - Support for the plain MongoDB driver without Mongoose.
 - A report of indexes that no test uses.
+- Say when an entry in `allow` is not needed any more.
+- A command that writes the `allow` list.
 - A GitHub Action that comments on a pull request.
 - Finding many small queries that should be one (the "N+1" problem).
 - A page with a live example.

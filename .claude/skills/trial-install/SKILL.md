@@ -33,12 +33,14 @@ broken for Jest users. This check finds that kind of problem.
 
    Run them apart, because the setup file would also guard the first test.
 5. Run each test twice:
-   - **Without an index on `email`**: the test must fail and suggest `userSchema.index({ email: 1 })`.
+   - **Without an index on `email`**: the test must fail and suggest `userSchema.index({ email: 1 })`. The message must show
+     the file and the line of `User.findOne()`. Compare it with the real line in the file.
    - **With `index: true` on `email`**: the test must pass.
+6. Remove the index again. Copy the line of the query from the message into `allow`. Now the test must pass.
 
 ## Report
 
-Show a table with all four results for each project. A failure in the "without an index" run is the correct result, so say
+Show a table with all results for each project. A failure in the "without an index" run is the correct result, so say
 that clearly. If the README example needed any other change to work, fix the README.
 
 Do not publish. The maintainer does that.
