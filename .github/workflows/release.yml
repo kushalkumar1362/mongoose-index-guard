@@ -7,6 +7,11 @@ on:
 
 permissions: {} # each job asks only for what it needs
 
+# If a tag is pushed again, an older run that still waits for approval must not publish the old commit.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   package:
     name: Compare versions and pack
