@@ -1,5 +1,7 @@
-import { Mongoose, Schema } from 'mongoose';
-import type { Connection } from 'mongoose';
+import path from 'node:path';
+import { runInThisContext } from 'node:vm';
+import { Mongoose, Schema, Types } from 'mongoose';
+import type { Connection, Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { toChecks } from '../src/command.js';
 import type { CommandEvent } from '../src/command.js';
@@ -29,15 +31,45 @@ nativeSchema.pre('findOne', async function () {
   await this.model.collection.findOne({ age: 1 }); // the same collection
 });
 
+// The same filter as the query around it, but another command.
+const sameFilterSchema = new Schema({ email: String });
+sameFilterSchema.pre('findOne', async function () {
+  await this.model.collection.updateOne(this.getFilter(), { $set: { age: 2 } });
+});
+sameFilterSchema.pre('aggregate', async function () {
+  await this.model().collection.findOne({ email: 'x' });
+});
+
+const nativeBulkSchema = new Schema({ email: String, age: Number });
+nativeBulkSchema.pre('bulkWrite', async function () {
+  await this.collection.updateMany({ age: 1 }, { $set: { age: 2 } });
+  await this.collection.deleteOne({ email: 'x' });
+});
+
+const pluginSchema = new Schema({ email: String });
+pluginSchema.pre('findOne', () => queryInLibrary(models().User, { age: 1 }));
+
 const variableSchema = new Schema({ email: String });
 variableSchema.pre('findOne', async function () {
   const method = ['find', 'One'].join('') as 'findOne';
   await models().User[method]({ age: 1 });
 });
 
+// Code in node_modules that waits for something before it makes a query. Its stack has no line of the user.
+const queryInLibrary = runInThisContext(
+  'async (model, filter) => { await null; await model.findOne(filter); }',
+  { filename: path.resolve('node_modules/some-plugin/index.js') },
+) as (model: unknown, filter: object) => Promise<void>;
+
 let connection: Connection;
 let stop: () => void;
 let seen: { fields: string; place: () => string | undefined }[] = [];
+
+function admin() {
+  const { User } = models();
+  const Admin = User.discriminators?.Admin ?? User.discriminator('Admin', new Schema({}));
+  return Admin as Model<{ email: string; age: number }>;
+}
 
 function models() {
   return {
@@ -48,6 +80,9 @@ function models() {
     Asking: connection.model('Asking', askingSchema),
     Native: connection.model('Native', nativeSchema),
     Variable: connection.model('Variable', variableSchema),
+    SameFilter: connection.model('SameFilter', sameFilterSchema),
+    NativeBulk: connection.model('NativeBulk', nativeBulkSchema),
+    Plugin: connection.model('Plugin', pluginSchema),
   };
 }
 
@@ -134,6 +169,50 @@ describe('shows the line that made the query', () => {
     );
   });
 
+  test('find() that becomes another command', async () => {
+    const { User } = models();
+    const places = await placesOf(async () => {
+      await User.find({ email: 'x' }).countDocuments(); // @findCount
+      await User.find({ email: 'x' }).updateMany({}, { age: 2 }); // @findUpdate
+      await User.exists({ email: 'x' }); // @exists
+      await User.findByIdAndDelete(new Types.ObjectId()); // @byId
+      await User.replaceOne({ email: 'x' }, { age: 2 }); // @replace
+    });
+
+    expect(places).toEqual(['findCount', 'findUpdate', 'exists', 'byId', 'replace'].map(mark));
+  });
+
+  test('a discriminator, which adds a field to every filter', async () => {
+    const Admin = admin();
+    const updateOne = { filter: { email: 'x' }, update: { age: 2 } };
+    const places = await placesOf(async () => {
+      await Admin.findOne({ email: 'x' }); // @admin
+      await Admin.aggregate([{ $match: { email: 'x' } }]); // @adminAggregate
+      await Admin.bulkWrite([{ updateOne }]); // @adminBulk
+    });
+
+    for (const { fields } of seen) expect(fields.split(',').sort()).toEqual(['__t', 'email']);
+    expect(places).toEqual(['admin', 'adminAggregate', 'adminBulk'].map(mark));
+  });
+
+  test('bulkWrite with all kinds of operations', async () => {
+    const filter = { email: 'x' };
+    const update = { age: 2 };
+    const places = await placesOf(async () => {
+      await models().User.bulkWrite([
+        { insertOne: { document: { email: 'b' } } },
+        { updateMany: { filter, update } },
+        { replaceOne: { filter, replacement: { email: 'x', ...update } } },
+        { deleteOne: { filter } },
+        { deleteMany: { filter: { age: 9 } } },
+      ]);
+    });
+
+    expect(places).toHaveLength(4);
+    expect(new Set(places).size).toBe(1);
+    expect(places[0]).toMatch(/^test\/trace\.test\.ts:\d+$/);
+  });
+
   test('bulkWrite, once for each item', async () => {
     const places = await placesOf(async () => {
       const update = { age: 2 };
@@ -214,6 +293,47 @@ describe('shows no line when it is not certain', () => {
     });
 
     expect(places).toEqual([undefined, undefined, mark('native')]);
+  });
+
+  test('a call to the driver in a hook, with the same filter but another command', async () => {
+    const places = await placesOf(async () => {
+      await models().SameFilter.findOne({ email: 'x' }); // @sameFilter
+      await models().SameFilter.aggregate([{ $match: { email: 'x' } }]); // @sameFilterAggregate
+    });
+
+    expect(places).toEqual([undefined, mark('sameFilter'), undefined, mark('sameFilterAggregate')]);
+  });
+
+  test('a call to the driver in a bulkWrite hook', async () => {
+    const updateOne = { filter: { email: 'x' }, update: { age: 2 } };
+    const places = await placesOf(async () => {
+      await models().NativeBulk.bulkWrite([{ updateOne }]); // @nativeBulk
+    });
+
+    expect(places).toEqual([undefined, undefined, mark('nativeBulk')]);
+  });
+
+  test('a query that a library makes in a hook', async () => {
+    const places = await placesOf(async () => {
+      await models().Plugin.findOne({ email: 'a' }); // @plugin
+    });
+
+    expect(places).toEqual([undefined, mark('plugin')]);
+  });
+
+  test('something changed how Node writes a stack trace', async () => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- only put back, never called
+    const before = Error.prepareStackTrace;
+    await placesOf(async () => {
+      Error.prepareStackTrace = (_error, frames) => frames;
+      await models().User.findOne({ email: 'a' });
+    });
+
+    try {
+      expect(seen.map(({ place }) => place())).toEqual([undefined]);
+    } finally {
+      Error.prepareStackTrace = before;
+    }
   });
 
   test('a query in a hook without a certain line does not get the line around it', async () => {

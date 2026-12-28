@@ -4,22 +4,28 @@ import { fileURLToPath } from 'node:url';
 
 // "at getUser (C:/app/user.ts:12:15)", or without a name "at C:/app/user.ts:12:15"
 const WITH_NAME = /^\s*at .+? \((.+):(\d+):(\d+)\)$/;
-const WITHOUT_NAME = /^\s*at (?:async )?(.+):(\d+):(\d+)$/;
+const WITHOUT_NAME = /^\s*at (.+):(\d+):(\d+)$/;
 
 // "at Function.findOne (" gives findOne. "at Function.findOne [as get] (" gives get.
-const CALLED_NAME = /^\s*at (?:async )?\S*?([\w$]+)(?: \[as ([\w$]+)\])? \(/;
+const CALLED_NAME = /^\s*at \S*?([\w$]+)(?: \[as ([\w$]+)\])? \(/;
 
-/** False when only libraries were running. Then the user's code can only be found around this query. */
-export function madeByUser(stack: string): boolean {
-  const frame = userFrame(framesOf(stack));
-  return frame !== undefined && !onlyWaits(frame);
+// The name of the package is after the last node_modules.
+const MONGOOSE =
+  /.*[\\/]node_modules[\\/](?:mongoose|kareem|mquery|mongodb|mongoose-index-guard)[\\/]/;
+
+/** Did Mongoose make this query itself, for example for populate()? Then no other code called it. */
+export function madeByMongoose(stack: string): boolean {
+  const files = framesOf(stack)
+    .flatMap((frame) => positionOf(frame)?.file ?? [])
+    .filter((file) => !file.startsWith('node:'));
+  return files.length > 0 && files.every((file) => MONGOOSE.test(file));
 }
 
 /** Finds the line that called the method. Returns 'src/user.ts:12', or undefined when it is not certain. */
 export function findPlace(stack: string, method: string): string | undefined {
   const frames = framesOf(stack);
   const frame = userFrame(frames);
-  if (!frame || onlyWaits(frame)) return undefined;
+  if (!frame) return undefined;
 
   // The frame before the user's line is the function that the user called.
   const index = frames.indexOf(frame);
@@ -54,8 +60,14 @@ function linesOf(file: string): string[] {
   return lines;
 }
 
+// Only the code that was running. "at async getUser" waits for the query, it did not make it.
+// Some tools leave out the word "async", but such lines always come after processTicksAndRejections.
 function framesOf(stack: string): string[] {
-  return stack.split('\n').filter((line) => /^\s*at /.test(line));
+  const frames = stack.split('\n').filter((line) => /^\s*at /.test(line));
+  const waiting = frames.findIndex((frame) =>
+    /^\s*at async |processTicksAndRejections \(node:/.test(frame),
+  );
+  return waiting === -1 ? frames : frames.slice(0, waiting);
 }
 
 // The first frame that is not in a library and not in Node itself.
@@ -64,11 +76,6 @@ function userFrame(frames: string[]): string | undefined {
     const file = positionOf(frame)?.file;
     return file && !file.startsWith('node:') && !/[\\/]node_modules[\\/]/.test(file);
   });
-}
-
-// "at async getUser" did not make the query. It waits for a function that did.
-function onlyWaits(frame: string): boolean {
-  return /^\s*at async /.test(frame);
 }
 
 function positionOf(frame: string) {

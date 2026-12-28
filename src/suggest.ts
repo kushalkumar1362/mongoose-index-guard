@@ -5,9 +5,12 @@ const EXACT = new Set(['$eq', '$in']);
 const RANGE = new Set(['$gt', '$gte', '$lt', '$lte']);
 const LOGICAL = new Set(['$and', '$or', '$nor']);
 
+// Works for a wrong filter too, such as { $or: {} }. MongoDB must refuse it, not we.
 export function fieldNames(filter: Fields): string[] {
   const names = Object.entries(filter).flatMap(([key, value]) =>
-    LOGICAL.has(key) ? (value as Fields[]).flatMap(fieldNames) : [key],
+    LOGICAL.has(key) && Array.isArray(value)
+      ? value.flatMap((part) => fieldNames((part ?? {}) as Fields))
+      : [key],
   );
   return [...new Set(names)];
 }

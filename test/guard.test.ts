@@ -178,6 +178,16 @@ test('suggests an index for conditions inside $and', async () => {
   await expect(guard.check()).rejects.toThrow('userSchema.index({ email: 1 })');
 });
 
+test('does not disturb a filter that MongoDB refuses, and does not call it fine', async () => {
+  const wrong = [{ $match: { $or: { email: 'secret@example.com' } } }];
+
+  await expect(models().User.collection.aggregate(wrong).toArray()).rejects.toThrow(/\$or/);
+  const error = await guard.check().catch((reason: unknown) => reason);
+
+  expect(String(error)).toContain('users.aggregate({ $or: ? })');
+  expect(String(error)).not.toContain('secret');
+});
+
 describe('the allow option', () => {
   const allow = ['users.find({ email: ? })'];
 

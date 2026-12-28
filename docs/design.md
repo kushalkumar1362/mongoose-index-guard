@@ -90,12 +90,13 @@ Mongoose query -> driver event -> filter -> explain -> judge -> suggest -> check
 
 1. When a query is **made**, save the stack trace. The user's line is always in it then.
 2. When it **runs**, carry this note through every `await` with `AsyncLocalStorage`.
-3. When the driver **sends** the command, compare the collection and the field names with the note. A call to the driver inside
-   of a hook must not get the line of the query around it.
+3. When the driver **sends** the command, compare the collection, the command and the field names with the note. A call to the
+   driver inside of a hook must not get the line of the query around it.
 4. Only for a query that is reported, `src/place.ts` finds the first line that is not in a library. It opens the file and looks
    if the name of the called method is really at that line and column. If anything does not match, there is no line.
 
-A query that Mongoose makes itself, for example for `populate`, gets the place of the query around it.
+A query that Mongoose makes itself, for example for `populate`, gets the place of the query around it. This is only so when
+nothing but Mongoose was running. A query of another library in a hook gets no line.
 
 ### The setup file
 
@@ -232,8 +233,10 @@ and Jest 30.5.2 with Babel, ts-jest and SWC, with and without coverage.
 - The stack trace when the driver **sends** the command is not usable. For `return User.findOne()` in an async function it
   shows the caller. LibreChat has at least 64 such lines.
 - The stack trace when the query is **made** gave no wrong line in all 18 setups. 101 or 102 of the 111 queries got a line.
-- No line: cursors, calls to the driver, a method name in a variable, and `save()`. With Mongoose 8 also queries made before
-  connecting.
+- No line: cursors, calls to the driver, a method name in a variable, and `save()`. Queries made before connecting have none
+  either, because the guard starts after connecting.
+- A function that only waits for the query is `at async getUser` in the stack. Jest and some versions of Vite leave out the word
+  `async`. But these lines always come after `processTicksAndRejections`, so the code stops there.
 - A Jest transform without source maps gave 1 wrong line of 111. Normal errors have wrong lines there too.
 
 ### Trial of 0.3.0
@@ -380,6 +383,9 @@ Versions follow semantic versioning. Each release has a `CHANGELOG.md` entry and
 2. Push the tag, for example `v0.3.0`. This starts `.github/workflows/release.yml`.
 3. When all checks are green, the maintainer approves the environment `npm` on GitHub. The package is then published, and the
    GitHub release is created.
+
+If only the last job fails, choose "Re-run failed jobs". "Re-run all jobs" cannot work, because a version can be published only
+once.
 
 npm trusts only this repository, this workflow file and this environment. If one of these names changes, change it on npmjs.com
 too.

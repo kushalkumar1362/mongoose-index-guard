@@ -252,9 +252,10 @@ line is better than a wrong line, so there is none when it is not certain:
 - for a cursor, such as `User.find().cursor()`
 - for a call to the MongoDB driver, such as `User.collection.findOne()`
 - when the method name is in a variable, such as `User[method]()`
-- for a query that you make before connecting, with Mongoose 8
+- for a query that you make before connecting
+- for a query that a library makes in a hook of your schema
 
-For a query that `populate` makes, you see the line of the query with `populate`.
+For a query that `populate` makes, you see the line of the query around it.
 
 **Privacy:** messages have field names only, never the values of your query.
 
@@ -270,7 +271,8 @@ For a query that `populate` makes, you see the line of the query with `populate`
 - To find the line, the guard wraps the query methods of Mongoose while it runs, and puts them back at the end.
 - If you use a custom Jest transform without source maps, the line can be wrong. The lines in your normal errors are wrong
   then too.
-- `allow` cannot tell `{ $or: [{ a: 1 }, { b: 1 }] }` from `{ a: 1, b: 1 }`, because the message shows the same fields.
+- `allow` only knows the names in the message. So it cannot tell `{ $or: [{ a: 1 }, { b: 1 }] }` from `{ a: 1, b: 1 }`, and
+  `users.find({ $expr: ? })` allows every `$expr` on that collection. For an aggregate, only the first `$match` counts.
 - If a test sends a query that MongoDB refuses on purpose, `check()` rejects, because it could not be checked.
 - It is made for tests. Do not use it in production, because it sends an extra command for every query.
 

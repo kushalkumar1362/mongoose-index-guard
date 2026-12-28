@@ -1,28 +1,30 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Mongoose } from 'mongoose';
 import type { Check } from './command.js';
-import { findPlace, madeByUser } from './place.js';
+import { findPlace, madeByMongoose } from './place.js';
 import { fieldNames } from './suggest.js';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 type Wrapper = (this: never, ...args: never[]) => unknown;
 type Fields = Record<string, unknown>;
+type HasCollection = { collection: { collectionName: string } };
 
+// The methods of a query, and the command that MongoDB gets from them.
 // All of them get the filter, and Model.find() and the others call them at once.
-const QUERY_METHODS = [
-  'find',
-  'findOne',
-  'findOneAndUpdate',
-  'findOneAndDelete',
-  'findOneAndReplace',
-  'countDocuments',
-  'distinct',
-  'updateOne',
-  'updateMany',
-  'replaceOne',
-  'deleteOne',
-  'deleteMany',
-];
+const COMMANDS: Record<string, string> = {
+  find: 'find',
+  findOne: 'find',
+  findOneAndUpdate: 'findAndModify',
+  findOneAndDelete: 'findAndModify',
+  findOneAndReplace: 'findAndModify',
+  countDocuments: 'aggregate',
+  distinct: 'distinct',
+  updateOne: 'update',
+  updateMany: 'update',
+  replaceOne: 'update',
+  deleteOne: 'delete',
+  deleteMany: 'delete',
+};
 
 const STACK_LINES = 25; // enough to get out of Mongoose and a plugin
 
@@ -67,29 +69,28 @@ export function placeOf(check: Check): () => string | undefined {
   const current = running.getStore();
 
   return () => {
-    if (!current?.matches(check)) return undefined;
+    try {
+      if (!current?.matches(check)) return undefined;
 
-    let note: Note | undefined = current;
-    while (note && !madeByUser(note.error.stack ?? '')) note = note.outer;
-    return note && findPlace(note.error.stack ?? '', note.method);
+      let note: Note | undefined = current;
+      while (note && madeByMongoose(note.error.stack ?? '')) note = note.outer;
+      return note && findPlace(note.error.stack ?? '', note.method);
+    } catch {
+      return undefined; // for example when a library changed how stack traces are written
+    }
   };
 }
 
 function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
   const undo = [
-    ...QUERY_METHODS.map((name) =>
+    ...Object.keys(COMMANDS).map((name) =>
       replace(Query.prototype, name, (original) => {
-        return function noted(this: typeof Query.prototype, ...args) {
+        return function noted(this: typeof Query.prototype & { op: string }, ...args) {
           if (!notes.has(this)) {
-            const filter = () => this.getFilter() as Fields;
-            notes.set(
-              this,
-              takeNote(
-                name,
-                noted,
-                matching(() => this.model, filter),
-              ),
-            );
+            // Ask the query late: find().countDocuments() is another command than find().
+            const matches = (check: Check) =>
+              isCommandOf(check, this.model, COMMANDS[this.op], this.getFilter());
+            notes.set(this, takeNote(name, noted, matches));
           }
           return original.apply(this, args);
         } as Method;
@@ -100,17 +101,12 @@ function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
     replace(Aggregate.prototype, 'model', (original) => {
       return function noted(this: typeof Aggregate.prototype, ...args) {
         if (!notes.has(this)) {
-          const [model] = args as [{ collection: { collectionName: string } }];
-          const filter = () =>
-            (this.pipeline()[0] as { $match?: Fields } | undefined)?.$match ?? {};
-          notes.set(
-            this,
-            takeNote(
-              'aggregate',
-              noted,
-              matching(() => model, filter),
-            ),
-          );
+          const [model] = args as [HasCollection];
+          const matches = (check: Check) => {
+            const [first] = this.pipeline() as { $match?: Fields }[];
+            return isCommandOf(check, model, 'aggregate', first?.$match);
+          };
+          notes.set(this, takeNote('aggregate', noted, matches));
         }
         return original.apply(this, args);
       } as Method;
@@ -119,9 +115,11 @@ function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
     // There is no query object here, so note and run in one step.
     replace(Model, 'bulkWrite', (original) => {
       return function noted(this: typeof Model, ...args) {
-        const matches = ({ collection, command }: Check) =>
-          collection === this.collection.collectionName &&
-          (command === 'update' || command === 'delete');
+        const [items] = args as [Record<string, { filter?: Fields }>[]];
+        const matches = (check: Check) =>
+          items
+            .flatMap((item) => Object.entries(item))
+            .some(([name, { filter }]) => isCommandOf(check, this, COMMANDS[name], filter));
         return running.run(takeNote('bulkWrite', noted, matches), () => original.apply(this, args));
       } as Method;
     }),
@@ -163,11 +161,16 @@ function takeNote(method: string, wrapper: Wrapper, matches: Note['matches']): N
   return { method, error, matches, outer: running.getStore() };
 }
 
-function matching(
-  model: () => { collection: { collectionName: string } } | undefined,
-  filter: () => Fields,
-): Note['matches'] {
-  return (check) =>
-    check.collection === model()?.collection.collectionName &&
-    String(fieldNames(check.filter).sort()) === String(fieldNames(filter()).sort());
+// A hook can send its own command while our query runs. It must not get the line of our query.
+function isCommandOf(
+  check: Check,
+  model: HasCollection,
+  command: string | undefined,
+  filter: Fields = {},
+): boolean {
+  return (
+    check.collection === model.collection.collectionName &&
+    check.command === command &&
+    String(fieldNames(check.filter).sort()) === String(fieldNames(filter).sort())
+  );
 }

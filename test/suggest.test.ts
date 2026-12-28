@@ -97,6 +97,12 @@ describe('fieldNames', () => {
     expect(fieldNames({ status: 'open', age: { $gt: 18 } })).toEqual(['status', 'age']);
   });
 
+  test('does not fail for a filter that MongoDB refuses', () => {
+    expect(fieldNames({ $or: { email: 'a' } })).toEqual(['$or']);
+    expect(fieldNames({ $and: 'a' })).toEqual(['$and']);
+    expect(fieldNames({ $nor: [null, { b: 1 }] })).toEqual(['b']);
+  });
+
   test('looks inside $and, $or and $nor, and names each field once', () => {
     expect(fieldNames({ a: 1, $or: [{ b: 1 }, { 'c.d': 2 }, { a: 3 }] })).toEqual([
       'a',

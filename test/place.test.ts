@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, test } from 'vitest';
-import { callIsAt, findPlace } from '../src/place.js';
+import { callIsAt, findPlace, madeByMongoose } from '../src/place.js';
 
 const folder = mkdtempSync(path.join(tmpdir(), 'place-'));
 afterAll(() => rmSync(folder, { recursive: true }));
@@ -119,5 +119,39 @@ describe('findPlace', () => {
     ])('%s', (_name, frame) => {
       expect(findPlace(stackOf(frame), 'findOne')).toBeUndefined();
     });
+  });
+});
+
+describe('madeByMongoose', () => {
+  const mongoose = '    at Model.find (C:\\app\\node_modules\\mongoose\\lib\\model.js:10:5)';
+  const pnpm =
+    '    at run (/app/node_modules/.pnpm/kareem@3.0.0/node_modules/kareem/index.js:10:5)';
+  const node = '    at processTicksAndRejections (node:internal/process/task_queues:104:5)';
+  const waits = '    at async getUser (/app/src/user.ts:3:5)';
+  const stack = (...frames: string[]) => ['Error', ...frames].join('\n');
+
+  test('only Mongoose and Node were running', () => {
+    expect(madeByMongoose(stack(mongoose, pnpm, node, waits))).toBe(true);
+  });
+
+  test.each([
+    ['the user', '    at getUser (/app/src/user.ts:3:5)'],
+    ['a plugin', '    at hook (/app/node_modules/some-plugin/index.js:3:5)'],
+    ['a plugin for Mongoose', '    at hook (/app/node_modules/mongoose-delete/index.js:3:5)'],
+  ])('%s was running too', (_name, frame) => {
+    expect(madeByMongoose(stack(mongoose, frame, node))).toBe(false);
+  });
+
+  // Jest and some versions of Vite leave out the word "async".
+  test('code after the start of the event loop only waits', () => {
+    const waitsToo = waits.replace('async ', '');
+
+    expect(madeByMongoose(stack(mongoose, node, waitsToo))).toBe(true);
+    expect(madeByMongoose(stack(mongoose, waitsToo, node))).toBe(false);
+  });
+
+  test('is not certain without any line', () => {
+    expect(madeByMongoose('')).toBe(false);
+    expect(madeByMongoose(stack(node, waits))).toBe(false);
   });
 });
