@@ -131,6 +131,23 @@ describe('addGuard', () => {
     expect(collections.map((collection) => collection.name)).toEqual(['users']);
   });
 
+  test('passes the allow option on', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance, { allow: ['users.find({ email: ? })'] });
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+
+    await User.find({ email: 'a' });
+    await expect(run('afterEach')).resolves.toBeUndefined();
+
+    await User.countDocuments({ email: 'a' });
+    await expect(run('afterEach')).rejects.toThrow('users.aggregate({ email: ? })');
+  });
+
+  test('a wrong allow entry throws at once, before a test connects', () => {
+    expect(() => guardTests(newMongoose(), { allow: ['users'] })).toThrow('cannot read allow[0]');
+  });
+
   test('passes the ignore option on', async () => {
     const instance = newMongoose();
     const run = guardTests(instance, { ignore: ['users'] });

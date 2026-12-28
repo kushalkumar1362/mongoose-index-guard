@@ -1,4 +1,5 @@
 import type { Connection, ConnectionStates } from 'mongoose';
+import { allowedQueries } from './allow.js';
 import { toChecks } from './command.js';
 import type { Check, CommandEvent } from './command.js';
 import { formatProblems, formatUnchecked, MissingIndexError } from './message.js';
@@ -12,6 +13,8 @@ const CONNECTED: ConnectionStates = 1;
 export interface IndexGuardOptions {
   /** Collection names to leave alone. */
   ignore?: string[];
+  /** Known queries to leave alone. Copy the line from the message: 'tokens.find({ email: ? })' */
+  allow?: string[];
 }
 
 export interface IndexGuard {
@@ -67,6 +70,7 @@ export function createGuard(
   }
 
   const ignored = new Set(options.ignore);
+  const isAllowed = allowedQueries(options.allow ?? []);
   let open: Promise<Result>[] = [];
   const stopTracing = traceQueries(connection.base);
 
@@ -154,6 +158,7 @@ export function createGuard(
   function onCommand(event: CommandEvent) {
     const checks = toChecks(event)
       .filter((check) => !ignored.has(check.collection))
+      .filter((check) => !isAllowed(check))
       .map((check) => ({ ...check, place: placeOf(check) }));
     open.push(...checks.map(inspect));
   }

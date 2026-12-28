@@ -1,6 +1,6 @@
 import { Schema } from 'mongoose';
 import type { Connection } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { indexGuard, MissingIndexError } from '../src/index.js';
 import type { IndexGuard } from '../src/index.js';
 import { connect, lineOf } from './helpers.js';
@@ -176,4 +176,54 @@ test('suggests an index for conditions inside $and', async () => {
   await models().User.find({ $and: [{ email: 'a' }] });
 
   await expect(guard.check()).rejects.toThrow('userSchema.index({ email: 1 })');
+});
+
+describe('the allow option', () => {
+  const allow = ['users.find({ email: ? })'];
+
+  test('a known query passes, and the others still fail', async () => {
+    const allowing = indexGuard(connection, { allow });
+    await models().User.find({ email: 'a' });
+    await expect(allowing.check()).resolves.toBeUndefined();
+
+    await models()
+      .User.find({ email: 'a', _id: { $ne: null } })
+      .hint({ $natural: 1 });
+    await expect(allowing.check()).rejects.toMatchObject({
+      problems: [{ fields: ['email', '_id'] }],
+    });
+    await allowing.stop();
+  });
+
+  test('an allowed query is not explained', async () => {
+    await guard.stop(); // it would explain the query too
+    let explains = 0;
+    const count = ({ commandName }: { commandName: string }) => {
+      if (commandName === 'explain') explains++;
+    };
+    const client = connection.getClient().on('commandStarted', count);
+    const allowing = indexGuard(connection, { allow });
+
+    await models().User.find({ email: 'a' });
+    await allowing.check();
+    client.off('commandStarted', count);
+    await allowing.stop();
+
+    expect(explains).toBe(0);
+  });
+
+  test('bulkWrite: leaves out only the allowed item', async () => {
+    const allowing = indexGuard(connection, { allow: ['users.update({ email: ? })'] });
+    await models().User.bulkWrite([
+      { updateOne: { filter: { email: 'x' }, update: { email: 'y' } } },
+      { deleteOne: { filter: { email: 'x' } } },
+    ]);
+
+    await expect(allowing.check()).rejects.toMatchObject({ problems: [{ command: 'delete' }] });
+    await allowing.stop();
+  });
+
+  test('a wrong entry throws at the start', () => {
+    expect(() => indexGuard(connection, { allow: ['users'] })).toThrow('cannot read allow[0]');
+  });
 });

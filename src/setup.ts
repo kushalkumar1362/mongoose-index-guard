@@ -1,4 +1,5 @@
 import type { Connection, ConnectionStates, Mongoose } from 'mongoose';
+import { allowedQueries } from './allow.js';
 import type { Check } from './command.js';
 import { createGuard, safeReason } from './guard.js';
 import type { IndexGuard, IndexGuardOptions } from './guard.js';
@@ -35,6 +36,8 @@ async function buildIndexes(connection: Connection, check: Check): Promise<strin
 
 /** Guards the default connection of Mongoose in every test of a test file. */
 export function addGuard(mongoose: Mongoose, options: IndexGuardOptions, hooks: TestHooks): void {
+  allowedQueries(options.allow ?? []); // a wrong entry throws here, not later inside connect()
+
   const connection = mongoose.connection;
   // eslint-disable-next-line @typescript-eslint/unbound-method -- always used with .call(connection)
   const { openUri, close, dropDatabase } = connection;
