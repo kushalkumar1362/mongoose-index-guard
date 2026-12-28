@@ -5,6 +5,7 @@ import { formatProblems, formatUnchecked, MissingIndexError } from './message.js
 import type { Problem, Unchecked } from './message.js';
 import { hasNothingToRead, readsWholeCollection } from './plan.js';
 import { fieldNames, suggestIndex } from './suggest.js';
+import { placeOf, traceQueries } from './trace.js';
 
 const CONNECTED: ConnectionStates = 1;
 
@@ -23,8 +24,13 @@ export interface IndexGuard {
   stop(): Promise<void>;
 }
 
+/** A check that also knows where the query was made. */
+interface TracedCheck extends Check {
+  place: () => string | undefined;
+}
+
 interface Doubtful {
-  check: Check;
+  check: TracedCheck;
   readsAll: boolean;
 }
 
@@ -62,12 +68,15 @@ export function createGuard(
 
   const ignored = new Set(options.ignore);
   let open: Promise<Result>[] = [];
+  const stopTracing = traceQueries(connection.base);
 
-  function describe(check: Check) {
+  function describe(check: TracedCheck) {
+    const place = check.place();
     return {
       collection: check.collection,
       command: check.command,
       fields: fieldNames(check.filter),
+      places: place ? [place] : [],
     };
   }
 
@@ -83,14 +92,14 @@ export function createGuard(
     }
   }
 
-  function toProblem(check: Check): Result {
+  function toProblem(check: TracedCheck): Result {
     return {
       problem: { ...describe(check), suggestion: suggestIndex(check.filter, check.sort) },
     };
   }
 
   // Never rejects: a failed explain is a result too, and check() reports it.
-  async function inspect(check: Check): Promise<Result> {
+  async function inspect(check: TracedCheck): Promise<Result> {
     try {
       const plan = await explain(check);
       const readsAll = readsWholeCollection(plan);
@@ -143,7 +152,9 @@ export function createGuard(
 
   // Explain at once: the test may delete its data before check() runs.
   function onCommand(event: CommandEvent) {
-    const checks = toChecks(event).filter((check) => !ignored.has(check.collection));
+    const checks = toChecks(event)
+      .filter((check) => !ignored.has(check.collection))
+      .map((check) => ({ ...check, place: placeOf(check) }));
     open.push(...checks.map(inspect));
   }
 
@@ -173,6 +184,7 @@ export function createGuard(
 
     async stop() {
       client.off('commandStarted', onCommand);
+      stopTracing();
       await Promise.all(open);
     },
   };
@@ -184,12 +196,19 @@ export function safeReason(error: unknown): string {
   return 'codeName' in error && typeof error.codeName === 'string' ? error.codeName : error.name;
 }
 
+// The same query can come from many places. Report it once, with all of its places.
 function withoutRepeats<Query extends Problem | Unchecked>(queries: Query[]): Query[] {
-  const byKey = new Map(
-    queries.map((q) => [
-      JSON.stringify([q.collection, q.command, q.fields, 'suggestion' in q && q.suggestion]),
-      q,
-    ]),
-  );
+  const byKey = new Map<string, Query>();
+  for (const query of queries) {
+    const key = keyOf(query);
+    const known = byKey.get(key);
+    if (known) known.places = [...new Set([...known.places, ...query.places])];
+    else byKey.set(key, query);
+  }
   return [...byKey.values()];
+}
+
+function keyOf(query: Problem | Unchecked): string {
+  const suggestion = 'suggestion' in query && query.suggestion;
+  return JSON.stringify([query.collection, query.command, query.fields, suggestion]);
 }

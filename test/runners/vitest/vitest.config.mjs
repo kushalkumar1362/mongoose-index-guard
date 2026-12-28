@@ -5,5 +5,5 @@ export default defineConfig({
   resolve: {
     alias: process.env.MONGOOSE === '8' ? [{ find: /^mongoose$/, replacement: 'mongoose8' }] : [],
   },
-  test: { include: ['users.mjs'], setupFiles: ['./guard.setup.mjs'] },
+  test: { include: ['users.ts'], setupFiles: ['./guard.setup.mjs'] },
 });

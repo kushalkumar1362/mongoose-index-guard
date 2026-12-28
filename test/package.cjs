@@ -2,7 +2,7 @@
 // The other tests load src. This one loads the built package by its name, like a user does.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
@@ -32,12 +32,16 @@ function run(file, args, env) {
 }
 
 // Runs a small project with the real test runner. Its bad query must fail and its good query must pass.
-async function checkRunner(name, file, args, env) {
+async function checkRunner(name, file, args, env, testFile) {
   const { code, output } = await run(file, args, env);
+  const source = readFileSync(testFile, 'utf8').split('\n');
+  const line = source.findIndex((text) => text.trimEnd().endsWith('// @bad')) + 1;
 
   assert.equal(code, 1, `${name} should report one failed test:\n${output}`);
   assert.match(output, /Tests:?\s+1 failed\D+1 passed/, `${name}:\n${output}`);
   assert.match(output, /userSchema\.index\(\{ email: 1 \}\)/, `${name}:\n${output}`);
+  const place = `at test/runners/${path.basename(path.dirname(testFile))}/${path.basename(testFile)}:${line}`;
+  assert.ok(output.includes(`${place}\n`), `${name} should show "${place}":\n${output}`);
   assert.doesNotMatch(output, /MissingIndexError[^]*secret@example\.com[^]*Add this index/);
   console.log(`guardAllTests works with ${name}.`);
 }
@@ -62,6 +66,7 @@ async function main() {
         binary('vitest', 'vitest.mjs'),
         ['run', '--config', path.join(runners, 'vitest/vitest.config.mjs')],
         env,
+        path.join(runners, 'vitest/users.ts'),
       ),
       checkRunner(
         'Jest',
@@ -69,6 +74,7 @@ async function main() {
         ['--config', path.join(runners, 'jest/jest.config.cjs')],
         // Mongoose 9 needs this in Jest.
         { ...env, NODE_OPTIONS: '--experimental-vm-modules' },
+        path.join(runners, 'jest/users.cjs'),
       ),
     ]);
     for (const result of results) {

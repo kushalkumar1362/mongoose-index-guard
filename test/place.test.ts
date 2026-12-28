@@ -97,6 +97,15 @@ describe('findPlace', () => {
     expect(findPlace(stackOf(`getUser (${url}:3:${column})`), 'findOne')).toBe(expected);
   });
 
+  test('reads a file only once, because opening it for every bad query is slow', () => {
+    const { file, column, expected } = source('once.ts', 'User.findOne({ email })', 'findOne');
+    const stack = stackOf(`getUser (${file}:3:${column})`);
+
+    expect(findPlace(stack, 'findOne')).toBe(expected);
+    rmSync(file);
+    expect(findPlace(stack, 'findOne')).toBe(expected);
+  });
+
   describe('no line is better than a wrong line', () => {
     const { file, column } = source('f.ts', 'User.findOne({ email })', 'findOne');
 

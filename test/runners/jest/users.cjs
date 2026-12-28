@@ -25,5 +25,5 @@ test('good query', async () => {
 });
 
 test('bad query', async () => {
-  await User.find({ email: 'secret@example.com' });
+  await User.find({ email: 'secret@example.com' }); // @bad
 });

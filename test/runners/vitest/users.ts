@@ -2,13 +2,19 @@
 import mongoose, { connect, Schema } from 'mongoose';
 import { afterAll, afterEach, beforeAll, test } from 'vitest';
 
+// Types are removed before the test runs, so the lines move. The message must still show the right one.
+interface UserShape {
+  email: string;
+  name: string;
+}
+
 const User = mongoose.model(
   'User',
-  new Schema({ email: String, name: { type: String, index: true } }),
+  new Schema<UserShape>({ email: String, name: { type: String, index: true } }),
 );
 
 beforeAll(async () => {
-  await connect(process.env.TEST_MONGO_URI, { dbName: 'runner_vitest' });
+  await connect(process.env.TEST_MONGO_URI ?? '', { dbName: 'runner_vitest' });
 });
 
 afterEach(async () => {
@@ -24,5 +30,5 @@ test('good query', async () => {
 });
 
 test('bad query', async () => {
-  await User.find({ email: 'secret@example.com' });
+  await User.find({ email: 'secret@example.com' }); // @bad
 });

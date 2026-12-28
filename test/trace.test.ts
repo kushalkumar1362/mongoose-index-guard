@@ -1,0 +1,281 @@
+import { Mongoose, Schema } from 'mongoose';
+import type { Connection } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { toChecks } from '../src/command.js';
+import type { CommandEvent } from '../src/command.js';
+import { placeOf, traceQueries } from '../src/trace.js';
+import { connect, lineOf } from './helpers.js';
+
+const userSchema = new Schema(
+  { email: String, age: Number },
+  {
+    statics: {
+      byEmail(email: string) {
+        return this.findOne({ email }); // @static
+      },
+    },
+  },
+);
+userSchema.virtual('posts', { ref: 'Post', localField: '_id', foreignField: 'author' });
+
+const askingSchema = new Schema({ email: String });
+askingSchema.pre('findOne', async function () {
+  await models().User.findOne({ age: 1 }); // @hook
+});
+
+const nativeSchema = new Schema({ email: String });
+nativeSchema.pre('findOne', async function () {
+  await models().User.collection.findOne({ age: 1 }); // another collection
+  await this.model.collection.findOne({ age: 1 }); // the same collection
+});
+
+const variableSchema = new Schema({ email: String });
+variableSchema.pre('findOne', async function () {
+  const method = ['find', 'One'].join('') as 'findOne';
+  await models().User[method]({ age: 1 });
+});
+
+let connection: Connection;
+let stop: () => void;
+let seen: { fields: string; place: () => string | undefined }[] = [];
+
+function models() {
+  return {
+    User: connection.model('User', userSchema),
+    Post: connection.model('Post', new Schema({ author: Schema.Types.ObjectId }), 'posts', {
+      overwriteModels: true,
+    }),
+    Asking: connection.model('Asking', askingSchema),
+    Native: connection.model('Native', nativeSchema),
+    Variable: connection.model('Variable', variableSchema),
+  };
+}
+
+// The place of every query, in the order MongoDB got them.
+async function placesOf(run: () => Promise<unknown>) {
+  seen = [];
+  await run();
+  return seen.map(({ place }) => place());
+}
+
+const mark = (name: string) => lineOf('test/trace.test.ts', name);
+
+beforeAll(async () => {
+  connection = await connect('trace');
+  stop = traceQueries(connection.base);
+  connection.getClient().on('commandStarted', (event: CommandEvent) => {
+    for (const check of toChecks(event)) {
+      seen.push({ fields: Object.keys(check.filter).join(), place: placeOf(check) });
+    }
+  });
+
+  const user = await models().User.create({ email: 'a', age: 1 });
+  await models().Post.create({ author: user._id });
+});
+
+afterAll(async () => {
+  stop();
+  await connection.close();
+});
+
+describe('shows the line that made the query', () => {
+  test('a query with await', async () => {
+    const places = await placesOf(async () => {
+      await models().User.findOne({ email: 'a' }); // @await
+    });
+
+    expect(places).toEqual([mark('await')]);
+  });
+
+  test('a function that only returns the query', async () => {
+    const { User } = models();
+    async function repository() {
+      return User.findOne({ email: 'a' }); // @returned
+    }
+    async function service() {
+      return repository();
+    }
+
+    expect(await placesOf(service)).toEqual([mark('returned')]);
+  });
+
+  test('a class and a static method', async () => {
+    class Users {
+      constructor(private readonly model = models().User) {}
+      get(email: string) {
+        return this.model.findOne({ email }); // @class
+      }
+    }
+
+    expect(await placesOf(async () => new Users().get('a'))).toEqual([mark('class')]);
+    expect(await placesOf(async () => models().User.byEmail('a'))).toEqual([mark('static')]);
+  });
+
+  test('made here, run in another place', async () => {
+    const query = models().User.findOne({ email: 'a' }); // @made
+    const run = async () => query.exec();
+
+    expect(await placesOf(run)).toEqual([mark('made')]);
+  });
+
+  test('update, delete, distinct, count and aggregate', async () => {
+    const { User } = models();
+    const places = await placesOf(async () => {
+      await User.updateOne({ email: 'x' }, { age: 2 }); // @update
+      await User.deleteMany({ email: 'x' }); // @delete
+      await User.findOneAndUpdate({ email: 'x' }, { age: 2 }); // @findOneAndUpdate
+      await User.distinct('age', { email: 'x' }); // @distinct
+      await User.countDocuments({ email: 'x' }); // @count
+      await User.aggregate([{ $match: { email: 'x' } }]); // @aggregate
+    });
+
+    expect(places).toEqual(
+      ['update', 'delete', 'findOneAndUpdate', 'distinct', 'count', 'aggregate'].map(mark),
+    );
+  });
+
+  test('bulkWrite, once for each item', async () => {
+    const places = await placesOf(async () => {
+      const update = { age: 2 };
+      const updateOne = { filter: { email: 'x' }, update };
+      await models().User.bulkWrite([{ updateOne }, { updateOne }]); // @bulk
+    });
+
+    expect(places).toEqual([mark('bulk'), mark('bulk')]);
+  });
+
+  test('populate shows the line of the query around it', async () => {
+    const places = await placesOf(async () => {
+      await models().User.findOne({ email: 'a' }).populate('posts'); // @populate
+    });
+
+    expect(places).toEqual([mark('populate'), mark('populate')]);
+  });
+
+  test('a query in a hook has its own line', async () => {
+    const places = await placesOf(async () => {
+      await models().Asking.findOne({ email: 'a' }); // @asking
+    });
+
+    expect(places).toEqual([mark('hook'), mark('asking')]);
+  });
+
+  test('50 queries at the same time are not mixed up', async () => {
+    const { User } = models();
+    await placesOf(async () => {
+      const queries = Array.from({ length: 50 }, (_, i) => {
+        if (i % 2 === 0) return User.findOne({ email: 'a' }); // @even
+        return User.findOne({ age: 1 }); // @odd
+      });
+      await Promise.all(queries);
+    });
+
+    expect(seen).toHaveLength(50);
+    for (const { fields, place } of seen) {
+      expect(place()).toBe(mark(fields === 'email' ? 'even' : 'odd'));
+    }
+  });
+
+  test('does not depend on the stack trace limit, and does not change it', async () => {
+    const before = Error.stackTraceLimit;
+    Error.stackTraceLimit = 1;
+    try {
+      const places = await placesOf(async () => {
+        await models().User.findOne({ email: 'a' }); // @limit
+      });
+
+      expect(places).toEqual([mark('limit')]);
+      expect(Error.stackTraceLimit).toBe(1);
+    } finally {
+      Error.stackTraceLimit = before;
+    }
+  });
+});
+
+describe('shows no line when it is not certain', () => {
+  test('a cursor', async () => {
+    const places = await placesOf(async () => {
+      const cursor = models().User.find({ email: 'a' }).cursor();
+      for await (const user of cursor) expect(user.email).toBe('a');
+    });
+
+    expect(places).toEqual([undefined]);
+  });
+
+  test('a call to the MongoDB driver', async () => {
+    const places = await placesOf(() => models().User.collection.findOne({ email: 'a' }));
+
+    expect(places).toEqual([undefined]);
+  });
+
+  test('a call to the driver in a hook does not get the line of the query around it', async () => {
+    const places = await placesOf(async () => {
+      await models().Native.findOne({ email: 'a' }); // @native
+    });
+
+    expect(places).toEqual([undefined, undefined, mark('native')]);
+  });
+
+  test('a query in a hook without a certain line does not get the line around it', async () => {
+    const places = await placesOf(async () => {
+      await models().Variable.findOne({ email: 'a' }); // @variable
+    });
+
+    expect(places).toEqual([undefined, mark('variable')]);
+  });
+
+  test('the name of the method is in a variable', async () => {
+    const method = ['find', 'One'].join('') as 'findOne';
+
+    expect(await placesOf(async () => models().User[method]({ email: 'a' }))).toEqual([undefined]);
+  });
+});
+
+describe('leaves Mongoose as it was', () => {
+  const base = () => connection.base;
+  const exec = () =>
+    Object.getOwnPropertyDescriptor(base().Query.prototype, 'exec')?.value as unknown;
+  const findOne = () =>
+    Object.getOwnPropertyDescriptor(base().Query.prototype, 'findOne')?.value as unknown;
+
+  beforeEach(() => stop()); // the one from beforeAll
+
+  test('two guards: only the last stop puts the methods back', () => {
+    const original = [exec(), findOne()];
+
+    const stopFirst = traceQueries(base());
+    const wrapped = [exec(), findOne()];
+    const stopSecond = traceQueries(base());
+
+    expect(wrapped).not.toEqual(original);
+    expect([exec(), findOne()]).toEqual(wrapped); // not wrapped twice
+    stopFirst();
+    stopFirst(); // a second call changes nothing
+    expect([exec(), findOne()]).toEqual(wrapped);
+    stopSecond();
+    expect([exec(), findOne()]).toEqual(original);
+  });
+
+  test('two copies made with new Mongoose() share their methods', () => {
+    const original = exec();
+    const stopFirst = traceQueries(new Mongoose());
+    const stopSecond = traceQueries(new Mongoose());
+
+    stopFirst();
+    stopSecond();
+
+    expect(exec()).toBe(original);
+  });
+
+  test('keeps the change of a library that wrapped exec after us', () => {
+    const original = exec();
+    const stopOurs = traceQueries(base());
+    const theirs = function theirs() {};
+    Object.assign(base().Query.prototype, { exec: theirs });
+
+    stopOurs();
+
+    expect(exec()).toBe(theirs);
+    Object.assign(base().Query.prototype, { exec: original });
+  });
+});

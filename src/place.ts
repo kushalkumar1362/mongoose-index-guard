@@ -9,15 +9,20 @@ const WITHOUT_NAME = /^\s*at (?:async )?(.+):(\d+):(\d+)$/;
 // "at Function.findOne (" gives findOne. "at Function.findOne [as get] (" gives get.
 const CALLED_NAME = /^\s*at (?:async )?\S*?([\w$]+)(?: \[as ([\w$]+)\])? \(/;
 
+/** False when only libraries were running. Then the user's code can only be found around this query. */
+export function madeByUser(stack: string): boolean {
+  const frame = userFrame(framesOf(stack));
+  return frame !== undefined && !onlyWaits(frame);
+}
+
 /** Finds the line that called the method. Returns 'src/user.ts:12', or undefined when it is not certain. */
 export function findPlace(stack: string, method: string): string | undefined {
-  const frames = stack.split('\n').filter((line) => /^\s*at /.test(line));
-  const index = frames.findIndex(isUserCode);
-  const frame = frames[index];
-  if (!frame) return undefined;
-  if (/^\s*at async /.test(frame)) return undefined; // it only waits for the query, it did not make it
+  const frames = framesOf(stack);
+  const frame = userFrame(frames);
+  if (!frame || onlyWaits(frame)) return undefined;
 
   // The frame before the user's line is the function that the user called.
+  const index = frames.indexOf(frame);
   const called = index === 0 ? method : calledName(frames[index - 1]);
   const position = positionOf(frame);
   if (!called || !position) return undefined;
@@ -25,7 +30,7 @@ export function findPlace(stack: string, method: string): string | undefined {
   // A build tool can move lines. So look in the file if the call is really there.
   try {
     const file = position.file.startsWith('file:') ? fileURLToPath(position.file) : position.file;
-    const line = readFileSync(file, 'utf8').split('\n')[position.line - 1] ?? '';
+    const line = linesOf(file)[position.line - 1] ?? '';
     if (!callIsAt(line, position.column, called)) return undefined;
     return `${path.relative(process.cwd(), file).replaceAll('\\', '/')}:${position.line}`;
   } catch {
@@ -40,9 +45,30 @@ export function callIsAt(line: string, column: number, name: string): boolean {
   return text.startsWith(name) && !/\w/.test(next);
 }
 
-function isUserCode(frame: string): boolean {
-  const file = positionOf(frame)?.file;
-  return file !== undefined && !file.startsWith('node:') && !/[\\/]node_modules[\\/]/.test(file);
+// Opening a file is slow, and many bad queries can come from the same one. So read it only once.
+const files = new Map<string, string[]>();
+
+function linesOf(file: string): string[] {
+  const lines = files.get(file) ?? readFileSync(file, 'utf8').split('\n');
+  files.set(file, lines);
+  return lines;
+}
+
+function framesOf(stack: string): string[] {
+  return stack.split('\n').filter((line) => /^\s*at /.test(line));
+}
+
+// The first frame that is not in a library and not in Node itself.
+function userFrame(frames: string[]): string | undefined {
+  return frames.find((frame) => {
+    const file = positionOf(frame)?.file;
+    return file && !file.startsWith('node:') && !/[\\/]node_modules[\\/]/.test(file);
+  });
+}
+
+// "at async getUser" did not make the query. It waits for a function that did.
+function onlyWaits(frame: string): boolean {
+  return /^\s*at async /.test(frame);
 }
 
 function positionOf(frame: string) {

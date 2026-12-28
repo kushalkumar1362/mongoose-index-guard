@@ -6,7 +6,7 @@ import type { IndexGuardOptions } from '../src/index.js';
 import { MissingIndexError } from '../src/index.js';
 import { addGuard } from '../src/setup.js';
 import type { TestHooks } from '../src/setup.js';
-import { delayNext, delayNextExplain } from './helpers.js';
+import { delayNext, delayNextExplain, lineOf } from './helpers.js';
 
 type HookName = keyof TestHooks;
 
@@ -336,11 +336,25 @@ describe('cleanup', () => {
   test('reports the same problem once, also with a drop in between', async () => {
     const { instance, run, User } = await guardedUsers();
 
-    await User.find({ email: 'a' });
+    const find = (email: string) => User.find({ email });
+    await find('a');
     await instance.connection.dropDatabase();
-    await User.find({ email: 'b' });
+    await find('b');
 
     await expect(run('afterEach')).rejects.toMatchObject({ problems: { length: 1 } });
+  });
+
+  test('shows both lines of the same query, also with a drop in between', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await User.find({ email: 'a' }); // @before-drop
+    await instance.connection.dropDatabase();
+    await User.find({ email: 'a' }); // @after-drop
+
+    const error = (await run('afterEach').catch((reason: unknown) => reason)) as Error;
+
+    expect(error.message).toContain(lineOf('test/setup-file.test.ts', 'before-drop'));
+    expect(error.message).toContain(lineOf('test/setup-file.test.ts', 'after-drop'));
   });
 
   test('keeps a problem when the test disconnects', async () => {

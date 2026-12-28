@@ -3,7 +3,7 @@ import type { Connection } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { indexGuard, MissingIndexError } from '../src/index.js';
 import type { IndexGuard } from '../src/index.js';
-import { connect } from './helpers.js';
+import { connect, lineOf } from './helpers.js';
 
 const userSchema = new Schema({ email: String, name: { type: String, index: true } });
 const postSchema = new Schema({
@@ -43,13 +43,19 @@ afterAll(async () => {
 });
 
 test('rejects when a find has no index to use', async () => {
-  await models().User.find({ email: 'secret@example.com' });
+  await models().User.find({ email: 'secret@example.com' }); // @first
 
   const error: unknown = await guard.check().catch((reason: unknown) => reason);
 
   expect(error).toBeInstanceOf(MissingIndexError);
   expect((error as MissingIndexError).problems).toEqual([
-    { collection: 'users', command: 'find', fields: ['email'], suggestion: { email: 1 } },
+    {
+      collection: 'users',
+      command: 'find',
+      fields: ['email'],
+      suggestion: { email: 1 },
+      places: [lineOf('test/guard.test.ts', 'first')],
+    },
   ]);
 });
 
@@ -88,6 +94,28 @@ test('reports the same query once, even with other values', async () => {
   await User.find({ email: 'c' });
 
   await expect(guard.check()).rejects.toMatchObject({ problems: { length: 1 } });
+});
+
+test('reports the same query from two lines once, with both places', async () => {
+  const { User } = models();
+  for (const email of ['a', 'b', 'c']) {
+    await User.find({ email }); // @loop
+  }
+  await User.find({ email: 'd' }); // @after
+
+  await expect(guard.check()).rejects.toMatchObject({
+    problems: [
+      { places: [lineOf('test/guard.test.ts', 'loop'), lineOf('test/guard.test.ts', 'after')] },
+    ],
+  });
+});
+
+test('shows the place in the message', async () => {
+  await models().User.find({ email: 'a' }); // @message
+
+  await expect(guard.check()).rejects.toThrow(
+    `users.find({ email: ? })\n  at ${lineOf('test/guard.test.ts', 'message')}\n  Add this index`,
+  );
 });
 
 test('reports each different query', async () => {

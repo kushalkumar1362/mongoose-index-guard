@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import mongoose from 'mongoose';
 import { inject } from 'vitest';
 
@@ -28,4 +29,12 @@ export async function delayNext(connection: mongoose.Connection, name: string, c
       mode: { times: 1 },
       data: { failCommands: [command], blockConnection: true, blockTimeMS: 300, appName: name },
     });
+}
+
+/** The line of a test file that ends with the comment "// @name", written like in our messages. */
+export function lineOf(file: string, name: string): string {
+  const lines = readFileSync(file, 'utf8').split('\n');
+  const line = lines.findIndex((text) => text.trimEnd().endsWith(`// @${name}`)) + 1;
+  if (line === 0) throw new Error(`No line with // @${name} in ${file}`);
+  return `${file}:${line}`;
 }
