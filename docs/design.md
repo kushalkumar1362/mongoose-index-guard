@@ -241,10 +241,12 @@ and Jest 30.5.2 with Babel, ts-jest and SWC, with and without coverage.
 
 ### Trial of 0.3.0
 
-On 27 and 28 December 2026 in the same LibreChat tests, with our setup file and config outside of LibreChat.
+On 27 to 29 December 2026 in the same LibreChat tests, with our setup file and config outside of LibreChat.
 
-- 8 test files, 343 tests: the same failures and the same queries as 0.2.0. Every line that was shown has a call on it. The
-  queries without a line were calls to the driver.
+- All 279 test files, 9500 tests: 9497 have the same result and the same queries as 0.2.0. The other 3 only ran out of time on a
+  slow PC, 2 of them with 0.2.0.
+- The messages show 158 different lines, and every one has a call on it. The queries without a line that we looked up were calls
+  to the driver, or the test had a spy on the method (`jest.spyOn(User, 'aggregate')`).
 - `token.spec.ts` took 16.1 s with 0.2.0 and with 0.3.0 (median, run in turns), and 9.1 s without a guard.
 - A test with only bad queries was 38% slower at first, because every bad query opened the source file again. Now each file is
   read once, and this worst case is 11 to 15% slower than 0.2.0.

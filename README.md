@@ -252,6 +252,7 @@ line is better than a wrong line, so there is none when it is not certain:
 - for a cursor, such as `User.find().cursor()`
 - for a call to the MongoDB driver, such as `User.collection.findOne()`
 - when the method name is in a variable, such as `User[method]()`
+- when a test puts a spy on the method, such as `jest.spyOn(User, 'find')`
 - for a query that you make before connecting
 - for a query that a library makes in a hook of your schema
 
