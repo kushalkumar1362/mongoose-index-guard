@@ -5,9 +5,10 @@ const EXACT = new Set(['$eq', '$in']);
 const RANGE = new Set(['$gt', '$gte', '$lt', '$lte']);
 const LOGICAL = new Set(['$and', '$or', '$nor']);
 
-export function fieldNames(filter: Fields): string[] {
-  const names = Object.entries(filter).flatMap(([key, value]) =>
-    LOGICAL.has(key) ? (value as Fields[]).flatMap(fieldNames) : [key],
+// Works for a wrong filter too, such as { $or: {} }. MongoDB must refuse it, not we.
+export function fieldNames(filter: unknown): string[] {
+  const names = Object.entries(filter ?? {}).flatMap(([key, value]) =>
+    LOGICAL.has(key) && Array.isArray(value) ? value.flatMap((part) => fieldNames(part)) : [key],
   );
   return [...new Set(names)];
 }
@@ -28,9 +29,7 @@ export function suggestIndex(filter: Fields, sort?: unknown): Index | null {
   const index: Index = {};
   for (const field of exact) index[field] = 1;
 
-  // The driver sends sort as a Map.
-  const sortFields = sort instanceof Map ? [...sort] : Object.entries(sort ?? {});
-  for (const [field, direction] of sortFields as [string, unknown][]) {
+  for (const [field, direction] of Object.entries((sort ?? {}) as Fields)) {
     if (direction !== 1 && direction !== -1) return null;
     if (!Object.hasOwn(index, field)) index[field] = direction;
   }
@@ -43,8 +42,8 @@ export function suggestIndex(filter: Fields, sort?: unknown): Index | null {
 }
 
 function kindOf(value: unknown): 'exact' | 'range' | null {
-  if (value instanceof RegExp) return null;
   if (value === null || typeof value !== 'object') return 'exact';
+  if ('_bsontype' in value && value._bsontype === 'BSONRegExp') return null;
 
   const operators = Object.keys(value).filter((key) => key.startsWith('$'));
   if (operators.length === 0) return 'exact'; // a date, an id or a plain object

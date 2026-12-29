@@ -11,6 +11,7 @@ and the future goals. When a decision changes, update that file in the same comm
 | Command                            | What it does                                        |
 | ---------------------------------- | --------------------------------------------------- |
 | `pnpm install`                     | Install the tools                                   |
+| `pnpm check`                       | Lint, types, build, all tests with Mongoose 8 and 9 |
 | `pnpm test`                        | All tests, with a temporary MongoDB and Mongoose 9  |
 | `pnpm vitest run test/xyz.test.ts` | One test file                                       |
 | `pnpm lint`, `pnpm format`         | Check the code style, or fix the formatting         |
@@ -24,24 +25,37 @@ and the future goals. When a decision changes, update that file in the same comm
 ## Code
 
 ```
-driver event -> command.ts -> explain (guard.ts) -> plan.ts -> suggest.ts -> message.ts
+driver event -> command.ts -> allow.ts -> explain (guard.ts) -> plan.ts -> suggest.ts -> message.ts
 ```
 
 ```
 vitest.ts or jest.ts (the hooks of the runner) -> setup.ts -> guard.ts
 ```
 
-Only `guard.ts` and `setup.ts` talk to MongoDB. The other files are plain functions, so their tests need no database.
+```
+a query is made -> trace.ts (notes the stack trace) -> guard.ts -> place.ts (file and line) -> message.ts
+```
+
+Only `guard.ts` and `setup.ts` talk to MongoDB. `trace.ts` wraps the query methods of Mongoose, so its tests need a database
+too. The other files are plain functions, and their tests need none.
 `pnpm test` does not load `vitest.ts` and `jest.ts`. Only `pnpm test:package` runs them, with the real test runners.
 
 ## Rules
 
 - Write the test first and watch it fail, then write the code.
+- A bug has a cause. Before you fix it, ask what else has the same cause, and write a test for those cases too.
+- Try strange input before you call a feature done: a `Map`, `undefined`, an object with `toBSON()`, an object that the test
+  changes later, a wrong command, a query inside of a hook, two guards at once, `import` together with `require`.
+- Say that a check passed only when `pnpm check` ends with "All checks passed". Never filter its output or guess.
+- One review before a release is enough. Fix what gives a wrong result in code that people really write, and prove it with a test.
+  Everything else goes to the next release.
 - Tests use a real MongoDB. Do not mock MongoDB or Mongoose.
 - No runtime dependencies. Import only types from Mongoose in `src`.
 - Never put query values in messages, only field names. MongoDB's own error text can contain values, so never show it.
 - Never report "fine" when a query could not be checked.
 - No advice is better than wrong advice: return `null` when an index suggestion is not certain.
+- No line is better than a wrong line: show no place when it is not certain.
 - Build only what the current release lists. Put new ideas under "Future goals" in the design.
 - Use simple English in the docs and messages, and Conventional Commits.
-- The maintainer commits, pushes and publishes. Prepare the change and suggest a commit message.
+- The maintainer commits, pushes and releases. Prepare the change and suggest a commit message. A pushed version tag starts
+  the release, see "How to release" in the design.

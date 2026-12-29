@@ -3,6 +3,8 @@ export interface Problem {
   command: string;
   fields: string[];
   suggestion: Record<string, 1 | -1> | null;
+  /** Where the query was made, for example 'src/user.ts:12'. Empty when it is not certain. */
+  places: string[];
 }
 
 /** A query that we could not explain. Never keep the error text: it can contain query values. */
@@ -11,6 +13,7 @@ export interface Unchecked {
   command: string;
   fields: string[];
   reason: string;
+  places: string[];
 }
 
 export class MissingIndexError extends Error {
@@ -58,10 +61,11 @@ export function formatUnchecked(unchecked: Unchecked[]): string {
 
 function queryText(query: Problem | Unchecked): string {
   const fields = query.fields.map((field) => `${quoted(field)}: ?`).join(', ');
-  return `  ${query.collection}.${query.command}({ ${fields} })`;
+  const text = `  ${query.collection}.${query.command}({ ${fields} })`;
+  return [text, ...query.places.map((place) => `  at ${place}`)].join('\n');
 }
 
-// 'address.city' needs quotes in JavaScript, email does not.
+// 'address.city' needs quotes in JavaScript, email does not. A quote inside of a name gets a backslash.
 function quoted(field: string): string {
-  return /^[\w$]+$/.test(field) ? field : `'${field}'`;
+  return /^[\w$]+$/.test(field) ? field : `'${field.replace(/[\\']/g, '\\$&')}'`;
 }

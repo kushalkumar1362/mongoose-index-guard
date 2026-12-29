@@ -1,3 +1,4 @@
+import { mongo } from 'mongoose';
 import { describe, expect, test } from 'vitest';
 import { fieldNames, suggestIndex } from '../src/suggest.js';
 
@@ -22,15 +23,6 @@ describe('suggestIndex', () => {
       ['status', 1],
       ['createdAt', -1],
       ['age', 1],
-    ]);
-  });
-
-  test('reads a sort that the driver sends as a Map', () => {
-    const sort = new Map([['createdAt', -1]]);
-
-    expect(inOrder(suggestIndex({ status: 'open' }, sort))).toEqual([
-      ['status', 1],
-      ['createdAt', -1],
     ]);
   });
 
@@ -78,13 +70,13 @@ describe('suggestIndex', () => {
 
   test('gives no advice when one condition inside $and is not simple', () => {
     expect(suggestIndex({ $and: [{ a: 1 }, { $or: [{ b: 1 }, { c: 1 }] }] })).toBeNull();
-    expect(suggestIndex({ $and: [{ a: 1 }, { name: /asha/ }] })).toBeNull();
+    expect(suggestIndex({ $and: [{ a: 1 }, { name: new mongo.BSONRegExp('asha') }] })).toBeNull();
   });
 
   test('gives no advice when it is not sure', () => {
     expect(suggestIndex({ $or: [{ a: 1 }, { b: 1 }] })).toBeNull();
     expect(suggestIndex({ status: 'open', $or: [{ a: 1 }, { b: 1 }] })).toBeNull();
-    expect(suggestIndex({ name: /asha/ })).toBeNull();
+    expect(suggestIndex({ name: new mongo.BSONRegExp('asha') })).toBeNull();
     expect(suggestIndex({ name: { $regex: 'asha' } })).toBeNull();
     expect(suggestIndex({ age: { $ne: 1 } })).toBeNull();
     expect(suggestIndex({ age: { $gt: 1, $ne: 5 } })).toBeNull();
@@ -95,6 +87,12 @@ describe('suggestIndex', () => {
 describe('fieldNames', () => {
   test('lists the fields of a simple filter', () => {
     expect(fieldNames({ status: 'open', age: { $gt: 18 } })).toEqual(['status', 'age']);
+  });
+
+  test('does not fail for a filter that MongoDB refuses', () => {
+    expect(fieldNames({ $or: { email: 'a' } })).toEqual(['$or']);
+    expect(fieldNames({ $and: 'a' })).toEqual(['$and']);
+    expect(fieldNames({ $nor: [null, { b: 1 }] })).toEqual(['b']);
   });
 
   test('looks inside $and, $or and $nor, and names each field once', () => {

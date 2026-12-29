@@ -6,7 +6,7 @@ import type { IndexGuardOptions } from '../src/index.js';
 import { MissingIndexError } from '../src/index.js';
 import { addGuard } from '../src/setup.js';
 import type { TestHooks } from '../src/setup.js';
-import { delayNext, delayNextExplain } from './helpers.js';
+import { delayNext, delayNextExplain, lineOf } from './helpers.js';
 
 type HookName = keyof TestHooks;
 
@@ -19,10 +19,10 @@ let uri: string;
 // So this file starts its own server.
 beforeAll(async () => {
   server = await MongoMemoryServer.create({
-    instance: { args: ['--setParameter', 'enableTestCommands=1'] },
+    instance: { args: ['--setParameter', 'enableTestCommands=1'], launchTimeout: 60_000 },
   });
   uri = server.getUri();
-}, 30_000);
+}, 90_000);
 
 afterAll(async () => {
   await server.stop();
@@ -129,6 +129,23 @@ describe('addGuard', () => {
     expect(await User.collection.indexExists('name_1')).toBe(true);
     const collections = await instance.connection.listCollections();
     expect(collections.map((collection) => collection.name)).toEqual(['users']);
+  });
+
+  test('passes the allow option on', async () => {
+    const instance = newMongoose();
+    const run = guardTests(instance, { allow: ['users.find({ email: ? })'] });
+    const User = instance.model('User', userSchema());
+    await instance.connect(uri, database());
+
+    await User.find({ email: 'a' });
+    await expect(run('afterEach')).resolves.toBeUndefined();
+
+    await User.countDocuments({ email: 'a' });
+    await expect(run('afterEach')).rejects.toThrow('users.aggregate({ email: ? })');
+  });
+
+  test('a wrong allow entry throws at once, before a test connects', () => {
+    expect(() => guardTests(newMongoose(), { allow: ['users'] })).toThrow('cannot read allow[0]');
   });
 
   test('passes the ignore option on', async () => {
@@ -336,11 +353,25 @@ describe('cleanup', () => {
   test('reports the same problem once, also with a drop in between', async () => {
     const { instance, run, User } = await guardedUsers();
 
-    await User.find({ email: 'a' });
+    const find = (email: string) => User.find({ email });
+    await find('a');
     await instance.connection.dropDatabase();
-    await User.find({ email: 'b' });
+    await find('b');
 
     await expect(run('afterEach')).rejects.toMatchObject({ problems: { length: 1 } });
+  });
+
+  test('shows both lines of the same query, also with a drop in between', async () => {
+    const { instance, run, User } = await guardedUsers();
+
+    await User.find({ email: 'a' }); // @before-drop
+    await instance.connection.dropDatabase();
+    await User.find({ email: 'a' }); // @after-drop
+
+    const error = (await run('afterEach').catch((reason: unknown) => reason)) as Error;
+
+    expect(error.message).toContain(lineOf('test/setup-file.test.ts', 'before-drop'));
+    expect(error.message).toContain(lineOf('test/setup-file.test.ts', 'after-drop'));
   });
 
   test('keeps a problem when the test disconnects', async () => {

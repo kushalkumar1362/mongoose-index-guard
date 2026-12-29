@@ -6,6 +6,7 @@ Fails your tests when a MongoDB query has no index to use, and tells you which i
 MissingIndexError: 1 query reads a whole collection:
 
   users.find({ email: ? })
+  at src/user.service.ts:12
   Add this index: userSchema.index({ email: 1 })
 ```
 
@@ -103,6 +104,26 @@ Now a test fails when one of its queries has no index to use. The setup also:
 
 To leave some collections alone, pass `ignore`: `guardAllTests(mongoose, { ignore: ['settings'] })`.
 
+### Start in an old project
+
+An old project can have many bad queries. You do not have to fix all of them first:
+
+1. Add the guard and run your tests. The failed tests show your bad queries.
+2. Copy the line of each query into `allow`. Now your tests pass, and every **new** bad query fails.
+
+   ```ts
+   guardAllTests(mongoose, {
+     allow: [
+       'tokens.find({ email: ? })', // copied from the message
+       'tokens.delete({ token: ? })',
+     ],
+   });
+   ```
+
+3. When you have time, remove one line, add the index, and run the tests again.
+
+The list is usually shorter than it looks: in one test file of a real project, 29 failed tests came from 8 queries.
+
 **Good to know**
 
 - Only `mongoose.connect()` is guarded. For `mongoose.createConnection()`, use the guard [by hand](#use-it-by-hand).
@@ -186,9 +207,13 @@ options as `indexGuard`.
 
 Starts listening on a Mongoose connection. Throws if it is not connected or if `monitorCommands` is off.
 
-| Option   | What it does                                                            | Default |
-| -------- | ----------------------------------------------------------------------- | ------- |
-| `ignore` | Collection names to leave alone, for example small ones: `['settings']` | none    |
+| Option   | What it does                                                                           | Default |
+| -------- | -------------------------------------------------------------------------------------- | ------- |
+| `ignore` | Collection names to leave alone, for example small ones: `['settings']`                | none    |
+| `allow`  | Known queries to leave alone, copied from the message: `['tokens.find({ email: ? })']` | none    |
+
+An allowed query has the same collection, the same command and the same fields. The order of the fields does not matter. It is
+allowed in every file, and it is not checked at all. An entry that cannot be read throws an error at the start.
 
 ### `guard.check()`
 
@@ -205,8 +230,9 @@ Stops listening and waits for open checks. Safe to call twice.
 
 ### `MissingIndexError`
 
-`error.problems` is a list of `{ collection, command, fields, suggestion }`. `suggestion` is an index such as
-`{ email: 1 }`, or `null`.
+`error.problems` is a list of `{ collection, command, fields, suggestion, places }`. `suggestion` is an index such as
+`{ email: 1 }`, or `null`. `places` is a list such as `['src/user.service.ts:12']`, and it is empty when the line is not
+certain.
 
 ## What it checks
 
@@ -220,6 +246,19 @@ Queries without a filter, such as `User.find()`, are skipped, because reading ev
 the problem is reported without a suggestion. The schema name in the message is a guess: the model `User` becomes
 `userSchema`. Check a suggestion before you add it, because every index also makes writes a little slower.
 
+**The file and line** show where your code made the query. If the same query comes from many places, you see all of them. No
+line is better than a wrong line, so there is none when it is not certain:
+
+- for a cursor, such as `User.find().cursor()`
+- for a call to the MongoDB driver, such as `User.collection.findOne()`
+- when the method name is in a variable, such as `User[method]()`
+- when a test puts a spy on the method, such as `jest.spyOn(User, 'find')`
+- for a query that you make before connecting
+- for a query that a library makes in a hook of your schema
+- for a query with an `undefined` field, when you use `ignoreUndefined`
+
+For a query that `populate` makes, you see the line of the query around it.
+
 **Privacy:** messages have field names only, never the values of your query.
 
 ## Known limits
@@ -231,7 +270,13 @@ the problem is reported without a suggestion. The schema name in the message is 
 - A partial index is used only when the query repeats its condition. The query is reported correctly, but the message
   does not tell you that a similar index exists.
 - If your own tests listen to `commandStarted`, they also see our `explain` commands.
+- To find the line, the guard wraps some methods of Mongoose while it runs, and puts them back at the end.
+- If you use a custom Jest transform without source maps, the line can be wrong. The lines in your normal errors are wrong
+  then too.
+- `allow` only knows the names in the message. So it cannot tell `{ $or: [{ a: 1 }, { b: 1 }] }` from `{ a: 1, b: 1 }`, and
+  `users.find({ $expr: ? })` allows every `$expr` on that collection. For an aggregate, only the first `$match` counts.
 - If a test sends a query that MongoDB refuses on purpose, `check()` rejects, because it could not be checked.
+- Set `ignoreUndefined` when you connect. The guard cannot see it when you set it for one query only.
 - It is made for tests. Do not use it in production, because it sends an extra command for every query.
 
 ## Similar tools

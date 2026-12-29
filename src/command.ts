@@ -1,4 +1,4 @@
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
 export interface CommandEvent {
   commandName: string;
@@ -31,6 +31,17 @@ interface Query {
   sort?: unknown;
   command: Fields;
 }
+
+/** The commands that can have a filter. */
+export const CHECKED = new Set([
+  'find',
+  'count',
+  'distinct',
+  'findAndModify',
+  'update',
+  'delete',
+  'aggregate',
+]);
 
 export function toChecks(event: CommandEvent): Check[] {
   const { commandName, databaseName, command } = event;

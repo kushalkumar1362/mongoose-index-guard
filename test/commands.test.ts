@@ -3,7 +3,7 @@ import type { Connection, Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { indexGuard, MissingIndexError } from '../src/index.js';
 import type { IndexGuard } from '../src/index.js';
-import { connect } from './helpers.js';
+import { connect, lineOf } from './helpers.js';
 
 interface User {
   name: string; // has an index
@@ -47,24 +47,30 @@ async function problems() {
 
 // Every method, with the command that Mongoose really sends for it.
 const methods: [string, string, (filter: Partial<User>) => PromiseLike<unknown>][] = [
-  ['findOne', 'find', (filter) => User.findOne(filter)],
-  ['countDocuments', 'aggregate', (filter) => User.countDocuments(filter)],
-  ['distinct', 'distinct', (filter) => User.distinct('visits', filter)],
-  ['aggregate', 'aggregate', (filter) => User.aggregate([{ $match: filter }])],
-  ['updateOne', 'update', (filter) => User.updateOne(filter, { visits: 1 })],
-  ['updateMany', 'update', (filter) => User.updateMany(filter, { visits: 1 })],
-  ['findOneAndUpdate', 'findAndModify', (filter) => User.findOneAndUpdate(filter, { visits: 1 })],
-  ['findOneAndDelete', 'findAndModify', (filter) => User.findOneAndDelete(filter)],
-  ['deleteOne', 'delete', (filter) => User.deleteOne(filter)],
-  ['deleteMany', 'delete', (filter) => User.deleteMany(filter)],
+  ['findOne', 'find', (filter) => User.findOne(filter)], // @findOne
+  ['countDocuments', 'aggregate', (filter) => User.countDocuments(filter)], // @countDocuments
+  ['distinct', 'distinct', (filter) => User.distinct('visits', filter)], // @distinct
+  ['aggregate', 'aggregate', (filter) => User.aggregate([{ $match: filter }])], // @aggregate
+  ['updateOne', 'update', (filter) => User.updateOne(filter, { visits: 1 })], // @updateOne
+  ['updateMany', 'update', (filter) => User.updateMany(filter, { visits: 1 })], // @updateMany
+  ['findOneAndUpdate', 'findAndModify', (filter) => User.findOneAndUpdate(filter, { visits: 1 })], // @findOneAndUpdate
+  ['findOneAndDelete', 'findAndModify', (filter) => User.findOneAndDelete(filter)], // @findOneAndDelete
+  ['deleteOne', 'delete', (filter) => User.deleteOne(filter)], // @deleteOne
+  ['deleteMany', 'delete', (filter) => User.deleteMany(filter)], // @deleteMany
 ];
 
-describe.each(methods)('%s', (_method, command, run) => {
+describe.each(methods)('%s', (method, command, run) => {
   test('is reported without an index', async () => {
     await run({ email: 'a' });
 
     expect(await problems()).toEqual([
-      { collection: 'users', command, fields: ['email'], suggestion: { email: 1 } },
+      {
+        collection: 'users',
+        command,
+        fields: ['email'],
+        suggestion: { email: 1 },
+        places: [lineOf('test/commands.test.ts', method)],
+      },
     ]);
   });
 
@@ -130,4 +136,30 @@ test('leaves ignored collections alone', async () => {
   await User.find({ email: 'a' });
 
   expect(await problems()).toMatchObject([{ collection: 'users' }]);
+});
+
+test('reports a driver call with a Map as the filter', async () => {
+  await connection.db?.command({ find: 'users', filter: new Map([['email', 'a']]) });
+
+  await expect(problems()).resolves.toMatchObject([
+    { command: 'find', fields: ['email'], suggestion: { email: 1 } },
+  ]);
+});
+
+// The driver changes the sort into a Map before it sends it.
+test('suggests an index with the sort', async () => {
+  await User.find({ email: 'a' }).sort({ visits: -1 });
+
+  const [problem] = await problems();
+
+  expect(Object.entries(problem?.suggestion ?? {})).toEqual([
+    ['email', 1],
+    ['visits', -1],
+  ]);
+});
+
+test('suggests nothing for a regular expression', async () => {
+  await User.find({ email: /a/i });
+
+  await expect(problems()).resolves.toMatchObject([{ fields: ['email'], suggestion: null }]);
 });

@@ -1,16 +1,20 @@
 import type { Connection, ConnectionStates } from 'mongoose';
-import { toChecks } from './command.js';
-import type { Check, CommandEvent } from './command.js';
+import { allowedQueries } from './allow.js';
+import { CHECKED, toChecks } from './command.js';
+import type { Check, CommandEvent, Fields } from './command.js';
 import { formatProblems, formatUnchecked, MissingIndexError } from './message.js';
 import type { Problem, Unchecked } from './message.js';
 import { hasNothingToRead, readsWholeCollection } from './plan.js';
 import { fieldNames, suggestIndex } from './suggest.js';
+import { placeOf, traceQueries } from './trace.js';
 
 const CONNECTED: ConnectionStates = 1;
 
 export interface IndexGuardOptions {
   /** Collection names to leave alone. */
   ignore?: string[];
+  /** Known queries to leave alone. Copy the line from the message: 'tokens.find({ email: ? })' */
+  allow?: string[];
 }
 
 export interface IndexGuard {
@@ -23,8 +27,13 @@ export interface IndexGuard {
   stop(): Promise<void>;
 }
 
+/** A check that also knows where the query was made. */
+interface TracedCheck extends Check {
+  place: () => string | undefined;
+}
+
 interface Doubtful {
-  check: Check;
+  check: TracedCheck;
   readsAll: boolean;
 }
 
@@ -61,13 +70,17 @@ export function createGuard(
   }
 
   const ignored = new Set(options.ignore);
+  const isAllowed = allowedQueries(options.allow ?? []);
   let open: Promise<Result>[] = [];
+  const stopTracing = traceQueries(connection.base);
 
-  function describe(check: Check) {
+  function describe(check: TracedCheck) {
+    const place = check.place();
     return {
       collection: check.collection,
       command: check.command,
       fields: fieldNames(check.filter),
+      places: place ? [place] : [],
     };
   }
 
@@ -83,14 +96,14 @@ export function createGuard(
     }
   }
 
-  function toProblem(check: Check): Result {
+  function toProblem(check: TracedCheck): Result {
     return {
       problem: { ...describe(check), suggestion: suggestIndex(check.filter, check.sort) },
     };
   }
 
   // Never rejects: a failed explain is a result too, and check() reports it.
-  async function inspect(check: Check): Promise<Result> {
+  async function inspect(check: TracedCheck): Promise<Result> {
     try {
       const plan = await explain(check);
       const readsAll = readsWholeCollection(plan);
@@ -141,10 +154,29 @@ export function createGuard(
     return `${model.modelName.charAt(0).toLowerCase()}${model.modelName.slice(1)}Schema`;
   }
 
+  // What MongoDB really gets, written like the driver writes it. The objects of the user can be a Map, can have
+  // a toBSON() method, and can change later.
+  function copyOf(command: Fields): Fields {
+    const { BSON } = connection.base.mongo;
+    return BSON.deserialize(BSON.serialize(command, client.bsonOptions), { bsonRegExp: true });
+  }
+
   // Explain at once: the test may delete its data before check() runs.
   function onCommand(event: CommandEvent) {
-    const checks = toChecks(event).filter((check) => !ignored.has(check.collection));
-    open.push(...checks.map(inspect));
+    const { commandName, command } = event;
+    const collection = String(command[commandName]);
+    if (!CHECKED.has(commandName) || ignored.has(collection)) return;
+
+    try {
+      const checks = toChecks({ ...event, command: copyOf(command) })
+        .filter((check) => !isAllowed(check))
+        .map((check) => ({ ...check, place: placeOf(check, event) }));
+      open.push(...checks.map(inspect));
+    } catch (error) {
+      // The driver is sending the user's query right now. An error here would stop it.
+      const query = { collection, command: commandName, fields: [], places: [] };
+      open.push(Promise.resolve({ unchecked: { ...query, reason: safeReason(error) } }));
+    }
   }
 
   client.on('commandStarted', onCommand);
@@ -173,6 +205,7 @@ export function createGuard(
 
     async stop() {
       client.off('commandStarted', onCommand);
+      stopTracing();
       await Promise.all(open);
     },
   };
@@ -184,12 +217,19 @@ export function safeReason(error: unknown): string {
   return 'codeName' in error && typeof error.codeName === 'string' ? error.codeName : error.name;
 }
 
+// The same query can come from many places. Report it once, with all of its places.
 function withoutRepeats<Query extends Problem | Unchecked>(queries: Query[]): Query[] {
-  const byKey = new Map(
-    queries.map((q) => [
-      JSON.stringify([q.collection, q.command, q.fields, 'suggestion' in q && q.suggestion]),
-      q,
-    ]),
-  );
+  const byKey = new Map<string, Query>();
+  for (const query of queries) {
+    const key = keyOf(query);
+    const known = byKey.get(key);
+    if (known) known.places = [...new Set([...known.places, ...query.places])];
+    else byKey.set(key, query);
+  }
   return [...byKey.values()];
+}
+
+function keyOf(query: Problem | Unchecked): string {
+  const suggestion = 'suggestion' in query && query.suggestion;
+  return JSON.stringify([query.collection, query.command, query.fields, suggestion]);
 }
