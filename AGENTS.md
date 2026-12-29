@@ -11,6 +11,7 @@ and the future goals. When a decision changes, update that file in the same comm
 | Command                            | What it does                                        |
 | ---------------------------------- | --------------------------------------------------- |
 | `pnpm install`                     | Install the tools                                   |
+| `pnpm check`                       | Lint, types, build, all tests with Mongoose 8 and 9 |
 | `pnpm test`                        | All tests, with a temporary MongoDB and Mongoose 9  |
 | `pnpm vitest run test/xyz.test.ts` | One test file                                       |
 | `pnpm lint`, `pnpm format`         | Check the code style, or fix the formatting         |
@@ -42,6 +43,12 @@ too. The other files are plain functions, and their tests need none.
 ## Rules
 
 - Write the test first and watch it fail, then write the code.
+- A bug has a cause. Before you fix it, ask what else has the same cause, and write a test for those cases too.
+- Try strange input before you call a feature done: a `Map`, `undefined`, an object with `toBSON()`, an object that the test
+  changes later, a wrong command, a query inside of a hook, two guards at once, `import` together with `require`.
+- Say that a check passed only when `pnpm check` ends with "All checks passed". Never filter its output or guess.
+- One review before a release is enough. Fix what gives a wrong result in code that people really write, and prove it with a test.
+  Everything else goes to the next release.
 - Tests use a real MongoDB. Do not mock MongoDB or Mongoose.
 - No runtime dependencies. Import only types from Mongoose in `src`.
 - Never put query values in messages, only field names. MongoDB's own error text can contain values, so never show it.

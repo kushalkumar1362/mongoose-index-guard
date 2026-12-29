@@ -10,8 +10,7 @@ broken for Jest users. This check finds that kind of problem.
 
 ## Steps
 
-1. Run `pnpm lint`, `pnpm typecheck`, `pnpm test` (also with `MONGOOSE=8`), `pnpm build` and `pnpm test:package`. Stop if
-   one fails.
+1. Run `pnpm check`. Stop if it does not end with "All checks passed".
 2. Make a temporary folder **outside this repository**. Pack into it: `npm pack --pack-destination <folder>`. Only
    `dist`, the README, the license and `package.json` may be in the file.
 3. Make these empty projects in that folder. Before every command, check that you are in the right folder, so nothing is
@@ -32,6 +31,7 @@ broken for Jest users. This check finds that kind of problem.
      It connects, runs `User.findOne({ email })`, and calls `dropDatabase()` in `afterEach`.
 
    Run them apart, because the setup file would also guard the first test.
+
 5. Run each test twice:
    - **Without an index on `email`**: the test must fail and suggest `userSchema.index({ email: 1 })`. The message must show
      the file and the line of `User.findOne()`. Compare it with the real line in the file.

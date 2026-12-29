@@ -55,6 +55,7 @@
   },
   "packageManager": "pnpm@12.14.0",
   "scripts": {
+    "check": "node scripts/check.ts",
     "build": "tsdown src/index.ts src/vitest.ts src/jest.ts --format esm --format cjs",
     "test": "vitest run",
     "test:package": "node --no-experimental-require-module test/package.cjs",
@@ -62,7 +63,7 @@
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"{src,test,scripts}/**/*.ts\" \"*.{js,ts,json}\"",
     "prepare": "husky",
-    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm test:package"
+    "prepublishOnly": "pnpm check"
   },
   "peerDependencies": {
     "mongoose": "^8.0.0 || ^9.0.0",
