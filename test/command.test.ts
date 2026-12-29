@@ -45,17 +45,6 @@ test('skips a find that asks for everything', () => {
   expect(toChecks(event('find', { find: 'users' }))).toEqual([]);
 });
 
-test('the driver also accepts a Map', () => {
-  const filter = new Map([['age', 1]]);
-  const stages = [new Map([['$match', filter]]), new Map([['$sort', { age: 1 }]])];
-
-  expect(toChecks(event('find', { find: 'users', filter }))).toMatchObject([{ filter }]);
-  expect(toChecks(event('aggregate', { aggregate: 'users', pipeline: stages }))).toMatchObject([
-    { filter, sort: { age: 1 } },
-  ]);
-  expect(toChecks(event('find', { find: 'users', filter: new Map() }))).toEqual([]);
-});
-
 test('skips commands that are not queries', () => {
   expect(toChecks(event('insert', { insert: 'users', documents: [{ age: 1 }] }))).toEqual([]);
 });

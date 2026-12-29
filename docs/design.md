@@ -93,7 +93,8 @@ CommonJS build share one state, because a project can load both.
 2. When it **runs**, carry this note through every `await` with `AsyncLocalStorage`.
 3. While a **hook** runs, no command belongs to the query around it. A hook can call the driver with exactly the same command.
 4. When the driver **sends** the command, compare the collection, the command and the field names with the note. This finds
-   other code that sends its own command.
+   other code that sends its own command. A query sends its command only once, so the same command again is from other code,
+   for example from `transform()`.
 5. Only for a query that is reported, `src/place.ts` finds the first line that is not in a library. It opens the file and looks
    if the name of the called method is really at that line and column. If anything does not match, there is no line.
 
@@ -127,7 +128,6 @@ building. So the setup judges a query in two steps:
 | `src/index.ts`   | Public exports only                                    | no                    |
 | `src/guard.ts`   | Listen, keep track of open checks, `check()`, `stop()` | yes                   |
 | `src/command.ts` | Event to clean commands: filter, split, strip          | no                    |
-| `src/fields.ts`  | Read an object or a `Map` in the same way              | no                    |
 | `src/plan.ts`    | Find a whole-collection read in a plan                 | no                    |
 | `src/suggest.ts` | Filter and sort to an index, or `null`                 | no                    |
 | `src/message.ts` | Problems to readable text                              | no                    |
@@ -248,13 +248,14 @@ On 27 to 29 December 2026 in the same LibreChat tests, with our setup file and c
 
 - All 279 test files, 9500 tests: 9497 have the same result and the same queries as 0.2.0. The other 3 only ran out of time on a
   slow PC, 2 of them with 0.2.0.
-- The messages show 158 different lines, and every one has a call on it. The queries without a line that we looked up were calls
+- The messages show 140 different lines, and every one has a call on it. The queries without a line that we looked up were calls
   to the driver, or the test had a spy on the method (`jest.spyOn(User, 'aggregate')`).
 - `token.spec.ts` took 16.1 s with 0.2.0 and with 0.3.0 (median, run in turns), and 9.1 s without a guard.
 - A test with only bad queries was 38% slower at first, because every bad query opened the source file again. Now each file is
   read once, and this worst case is 11 to 15% slower than 0.2.0.
 - 29 of the 59 tests in `token.spec.ts` failed because of 8 queries. With these 8 lines in `allow` all tests passed. Without one
   of them, only its 6 tests failed.
+- After the fixes of the second review, all files ran again. The numbers are the same: 998 reported queries, 566 with a line.
 
 ## 5. What can go wrong
 
@@ -272,7 +273,8 @@ On 27 to 29 December 2026 in the same LibreChat tests, with our setup file and c
 | Setup in Jest's `setupFiles`          | Throw and say to use `setupFilesAfterEnv`                                     |
 | The line of a query is not certain    | Show no line. No line is better than a wrong line                             |
 | Another library also wraps Mongoose   | `stop()` puts a method back only if it is still ours                          |
-| A driver call has a `Map` as filter   | Read it like an object. `Object.keys()` finds nothing in a `Map`              |
+| The user's objects are not plain      | Check a copy, written like the driver writes it. It also cannot change later  |
+| Our listener has an error             | "Could not check". It must never throw, because that stops the user's query   |
 | Nobody may change `Error`             | Make the note with the user's own stack trace limit, and never throw          |
 | An `allow` entry cannot be read       | Throw at the start, with its position. Never repeat it, it can hold a value   |
 
@@ -373,6 +375,10 @@ In this order:
 
 - Find `$lookup` that reads a whole collection.
 - No index suggestion for a query with a `hint`. The hint can be the reason that MongoDB does not use an index.
+- No index suggestion for a regular expression inside of `$in`.
+- The copy of a command: keep a small `Long` as a `Long`, and call `toBSON()` only once.
+- Strange names: a space before a collection name, a new line in a field name, and a field called `__proto__`.
+- Do not look for plan steps inside of `transformBy`. A projection with the text `COLLSCAN` gives a false alarm.
 - Fixes from what users report.
 - Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.

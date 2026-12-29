@@ -5,7 +5,10 @@ import { indexGuard, MissingIndexError } from '../src/index.js';
 
 test('checks a find inside a transaction', async () => {
   // Transactions need a replica set, so this file starts its own server.
-  const server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  const server = await MongoMemoryReplSet.create({
+    replSet: { count: 1 },
+    instanceOpts: [{ launchTimeout: 60_000 }],
+  });
   const connection = await mongoose
     .createConnection(server.getUri('transaction'), { monitorCommands: true })
     .asPromise();
@@ -22,4 +25,4 @@ test('checks a find inside a transaction', async () => {
   await guard.stop();
   await connection.close();
   await server.stop();
-}, 30_000);
+}, 90_000);

@@ -8,7 +8,9 @@ Versions follow [semantic versioning](https://semver.org).
   certain, it shows none. `error.problems` has the same in `places`.
 - The `allow` option leaves one known query alone, not only a whole collection. Copy the line from the message:
   `allow: ['tokens.find({ email: ? })']`. So a project with many old problems can start now and fix them one by one.
-- Fixed: a driver call with a `Map` as the filter was not checked.
+- Fixed: some bad queries passed. The guard now checks what the driver really sends, also when the test changes the filter
+  later, when you use `ignoreUndefined`, and when the filter is a `Map` or has a `toBSON()` method.
+- Fixed: a wrong command, such as an aggregate without a pipeline, gets the error of MongoDB again, not one from the guard.
 - Releases are now published by GitHub Actions, with provenance: npm shows which commit the package was built from.
 
 ## 0.2.0 - 2026-12-26

@@ -117,7 +117,7 @@ beforeAll(async () => {
   stop = traceQueries(connection.base);
   connection.getClient().on('commandStarted', (event: CommandEvent) => {
     for (const check of toChecks(event)) {
-      seen.push({ fields: Object.keys(check.filter).join(), place: placeOf(check) });
+      seen.push({ fields: Object.keys(check.filter).join(), place: placeOf(check, event) });
     }
   });
 
@@ -348,6 +348,22 @@ describe('shows no line when it is not certain', () => {
     expect(bulk).toEqual([undefined, mark('twinBulk')]);
   });
 
+  test('a call to the driver in transform(), which runs after the query', async () => {
+    const { User } = models();
+    let nested: Promise<unknown> | undefined;
+    const ask = (user: unknown) => {
+      nested = User.collection.findOne({ email: 'b' });
+      return user;
+    };
+
+    const places = await placesOf(async () => {
+      await User.findOne({ email: 'a' }).transform(ask); // @transform
+      await nested;
+    });
+
+    expect(places).toEqual([mark('transform'), undefined]);
+  });
+
   test('a call to the driver in a bulkWrite hook', async () => {
     const updateOne = { filter: { email: 'x' }, update: { age: 2 } };
     const places = await placesOf(async () => {
@@ -386,6 +402,18 @@ describe('shows no line when it is not certain', () => {
     });
 
     expect(places).toEqual([undefined, mark('variable')]);
+  });
+
+  test('an error while we compare the query does not stop anything', async () => {
+    const places = await placesOf(async () => {
+      const query = models().User.findOne({ email: 'a' });
+      query.getFilter = () => {
+        throw new Error('from a library');
+      };
+      await expect(query).resolves.toMatchObject({ email: 'a' });
+    });
+
+    expect(places).toEqual([undefined]);
   });
 
   test('the name of the method is in a variable', async () => {

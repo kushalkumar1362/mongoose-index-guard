@@ -145,3 +145,21 @@ test('reports a driver call with a Map as the filter', async () => {
     { command: 'find', fields: ['email'], suggestion: { email: 1 } },
   ]);
 });
+
+// The driver changes the sort into a Map before it sends it.
+test('suggests an index with the sort', async () => {
+  await User.find({ email: 'a' }).sort({ visits: -1 });
+
+  const [problem] = await problems();
+
+  expect(Object.entries(problem?.suggestion ?? {})).toEqual([
+    ['email', 1],
+    ['visits', -1],
+  ]);
+});
+
+test('suggests nothing for a regular expression', async () => {
+  await User.find({ email: /a/i });
+
+  await expect(problems()).resolves.toMatchObject([{ fields: ['email'], suggestion: null }]);
+});

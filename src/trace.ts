@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Mongoose } from 'mongoose';
-import type { Check } from './command.js';
-import { toObject } from './fields.js';
+import type { Check, CommandEvent } from './command.js';
 import { findPlace, madeByMongoose } from './place.js';
 import { fieldNames } from './suggest.js';
 
@@ -33,7 +32,7 @@ interface Note {
   method: string;
   error: Error;
   /** Is this the command of our query, and not of another one that runs inside of it? */
-  matches(check: Check): boolean;
+  matches(check: Check, event: CommandEvent): boolean;
   /** The query around it, for example when populate() makes this one. */
   outer: Note | undefined;
 }
@@ -73,20 +72,25 @@ export function traceQueries(mongoose: Mongoose): () => void {
 }
 
 /** Call it inside the commandStarted listener. The place is only worked out when you ask for it. */
-export function placeOf(check: Check): () => string | undefined {
+export function placeOf(check: Check, event: CommandEvent): () => string | undefined {
   const current = running.getStore();
+  const isOurs = orNothing(() => current?.matches(check, event));
 
-  return () => {
-    try {
-      if (!current?.matches(check)) return undefined;
-
-      let note: Note | undefined = current;
+  return () =>
+    orNothing(() => {
+      let note = isOurs ? current : undefined;
       while (note && madeByMongoose(note.error.stack ?? '')) note = note.outer;
       return note && findPlace(note.error.stack ?? '', note.method);
-    } catch {
-      return undefined; // for example when a library changed how stack traces are written
-    }
-  };
+    });
+}
+
+// A missing line is fine, but an error here is not. For example when a library changed how stack traces are written.
+function orNothing<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
 }
 
 function wrapMethods({ Query, Aggregate, Model, Schema }: Mongoose): () => void {
@@ -114,8 +118,8 @@ function wrapMethods({ Query, Aggregate, Model, Schema }: Mongoose): () => void 
         if (!notes.has(this)) {
           const [model] = args as [HasCollection];
           const matches = (check: Check) => {
-            const { $match } = toObject(this.pipeline()[0]);
-            return isCommandOf(check, model, 'aggregate', $match);
+            const [first] = this.pipeline() as { $match?: unknown }[];
+            return isCommandOf(check, model, 'aggregate', first?.$match);
           };
           notes.set(this, takeNote('aggregate', noted, matches));
         }
@@ -149,7 +153,8 @@ function wrapMethods({ Query, Aggregate, Model, Schema }: Mongoose): () => void 
     ...[Query.prototype, Aggregate.prototype].map((prototype) =>
       replace(prototype, 'exec', (original) => {
         return function (this: object, ...args) {
-          return running.run(notes.get(this), () => original.apply(this, args));
+          const note = notes.get(this);
+          return running.run(note && onlyOnce(note), () => original.apply(this, args));
         } as Method;
       }),
     ),
@@ -181,6 +186,19 @@ function takeNote(method: string, wrapper: Wrapper, matches: Note['matches']): N
   setStackLines(limit);
 
   return { method, error, matches, outer: running.getStore() };
+}
+
+// A query sends its command once. The same command again is from other code, for example from transform().
+// Two guards can ask about the same event.
+function onlyOnce(note: Note): Note {
+  let ours: CommandEvent | undefined;
+  return {
+    ...note,
+    matches(check, event) {
+      if (!ours && note.matches(check, event)) ours = event;
+      return ours === event;
+    },
+  };
 }
 
 // Some projects make Error read-only. Then "=" throws, but Reflect.set() only returns false.

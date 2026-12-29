@@ -1,7 +1,7 @@
 import type { Connection, ConnectionStates } from 'mongoose';
 import { allowedQueries } from './allow.js';
-import { toChecks } from './command.js';
-import type { Check, CommandEvent } from './command.js';
+import { CHECKED, toChecks } from './command.js';
+import type { Check, CommandEvent, Fields } from './command.js';
 import { formatProblems, formatUnchecked, MissingIndexError } from './message.js';
 import type { Problem, Unchecked } from './message.js';
 import { hasNothingToRead, readsWholeCollection } from './plan.js';
@@ -154,13 +154,29 @@ export function createGuard(
     return `${model.modelName.charAt(0).toLowerCase()}${model.modelName.slice(1)}Schema`;
   }
 
+  // What MongoDB really gets, written like the driver writes it. The objects of the user can be a Map, can have
+  // a toBSON() method, and can change later.
+  function copyOf(command: Fields): Fields {
+    const { BSON } = connection.base.mongo;
+    return BSON.deserialize(BSON.serialize(command, client.bsonOptions), { bsonRegExp: true });
+  }
+
   // Explain at once: the test may delete its data before check() runs.
   function onCommand(event: CommandEvent) {
-    const checks = toChecks(event)
-      .filter((check) => !ignored.has(check.collection))
-      .filter((check) => !isAllowed(check))
-      .map((check) => ({ ...check, place: placeOf(check) }));
-    open.push(...checks.map(inspect));
+    const { commandName, command } = event;
+    const collection = String(command[commandName]);
+    if (!CHECKED.has(commandName) || ignored.has(collection)) return;
+
+    try {
+      const checks = toChecks({ ...event, command: copyOf(command) })
+        .filter((check) => !isAllowed(check))
+        .map((check) => ({ ...check, place: placeOf(check, event) }));
+      open.push(...checks.map(inspect));
+    } catch (error) {
+      // The driver is sending the user's query right now. An error here would stop it.
+      const query = { collection, command: commandName, fields: [], places: [] };
+      open.push(Promise.resolve({ unchecked: { ...query, reason: safeReason(error) } }));
+    }
   }
 
   client.on('commandStarted', onCommand);

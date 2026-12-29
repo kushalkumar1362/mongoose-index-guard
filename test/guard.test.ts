@@ -1,6 +1,7 @@
-import { Schema } from 'mongoose';
+import { Schema, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { createGuard } from '../src/guard.js';
 import { indexGuard, MissingIndexError } from '../src/index.js';
 import type { IndexGuard } from '../src/index.js';
 import { connect, lineOf } from './helpers.js';
@@ -186,6 +187,69 @@ test('does not disturb a filter that MongoDB refuses, and does not call it fine'
 
   expect(String(error)).toContain('users.aggregate({ $or: ? })');
   expect(String(error)).not.toContain('secret');
+});
+
+describe('checks what the driver really sent', () => {
+  const byEmail = [{ command: 'find', fields: ['email'], suggestion: { email: 1 } }];
+
+  test('also when the test changes the filter later', async () => {
+    await guard.stop();
+    guard = createGuard(connection, {}, () => Promise.resolve(undefined)); // explains twice
+    const filter = { email: 'a' };
+
+    await models().User.collection.findOne(filter);
+    Object.assign(filter, { _id: new Types.ObjectId() });
+
+    await expect(guard.check()).rejects.toMatchObject({ problems: byEmail });
+  });
+
+  test('a filter that writes itself with toBSON()', async () => {
+    class ByEmail {
+      toBSON() {
+        return { email: 'a' };
+      }
+    }
+
+    await models().User.collection.findOne(new ByEmail());
+
+    await expect(guard.check()).rejects.toMatchObject({ problems: byEmail });
+  });
+
+  test('without the fields that ignoreUndefined leaves out', async () => {
+    const other = await connect('guard_undefined', { ignoreUndefined: true });
+    const User = other.model('User', userSchema);
+    await User.create({ email: 'a' });
+    const otherGuard = indexGuard(other);
+
+    await User.findOne({ email: 'a', _id: undefined });
+    const error: unknown = await otherGuard.check().catch((reason: unknown) => reason);
+    await otherGuard.stop();
+    await other.close();
+
+    expect(error).toMatchObject({ problems: byEmail });
+  });
+
+  test('undefined is null when ignoreUndefined is off', async () => {
+    await models().User.findOne({ email: 'a', _id: undefined });
+
+    await expect(guard.check()).resolves.toBeUndefined();
+  });
+});
+
+test.each([
+  { aggregate: 'users', pipeline: {}, cursor: {} },
+  { aggregate: 'users', cursor: {} },
+  { update: 'users', updates: 1 },
+  { delete: 'users', deletes: [null] },
+])('does not change the error of a wrong command: %j', async (command) => {
+  const run = () => connection.db?.command(command).catch((reason: unknown) => String(reason));
+  await guard.stop();
+  const withoutGuard = await run();
+
+  guard = indexGuard(connection);
+
+  expect(await run()).toBe(withoutGuard);
+  await expect(guard.check()).rejects.toThrow('Could not check 1 query');
 });
 
 describe('the allow option', () => {

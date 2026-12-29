@@ -255,6 +255,7 @@ line is better than a wrong line, so there is none when it is not certain:
 - when a test puts a spy on the method, such as `jest.spyOn(User, 'find')`
 - for a query that you make before connecting
 - for a query that a library makes in a hook of your schema
+- for a query with an `undefined` field, when you use `ignoreUndefined`
 
 For a query that `populate` makes, you see the line of the query around it.
 
@@ -275,6 +276,7 @@ For a query that `populate` makes, you see the line of the query around it.
 - `allow` only knows the names in the message. So it cannot tell `{ $or: [{ a: 1 }, { b: 1 }] }` from `{ a: 1, b: 1 }`, and
   `users.find({ $expr: ? })` allows every `$expr` on that collection. For an aggregate, only the first `$match` counts.
 - If a test sends a query that MongoDB refuses on purpose, `check()` rejects, because it could not be checked.
+- Set `ignoreUndefined` when you connect. The guard cannot see it when you set it for one query only.
 - It is made for tests. Do not use it in production, because it sends an extra command for every query.
 
 ## Similar tools

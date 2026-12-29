@@ -81,7 +81,7 @@ async function main() {
   console.log('The built package works with require and import.');
 
   if (existsSync('.env')) process.loadEnvFile('.env');
-  const server = await MongoMemoryServer.create();
+  const server = await MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
   const env = { TEST_MONGO_URI: server.getUri() };
   const runners = path.join(__dirname, 'runners');
 

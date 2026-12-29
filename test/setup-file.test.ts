@@ -19,10 +19,10 @@ let uri: string;
 // So this file starts its own server.
 beforeAll(async () => {
   server = await MongoMemoryServer.create({
-    instance: { args: ['--setParameter', 'enableTestCommands=1'] },
+    instance: { args: ['--setParameter', 'enableTestCommands=1'], launchTimeout: 60_000 },
   });
   uri = server.getUri();
-}, 30_000);
+}, 90_000);
 
 afterAll(async () => {
   await server.stop();
