@@ -16,6 +16,9 @@ describe('a line copied from the message', () => {
     query('users', 'update', { $or: [{ email: 'a' }, { name: 'b' }] }),
     query('fs.files', 'find', { filename: 'a' }),
     query('my-tokens', 'delete', { token: 'a' }),
+    query('users', 'find', { "a': ?, 'b": 1 }),
+    query('users', 'find', { "it's": 1, 'say "hi"': 1, 'back\\slash': 1, "end\\'": 1 }),
+    query('users', 'find', { 'a, b': 1, 'a:b': 1, 'why?': 1, '': 1, 'x.find({ y': 1 }),
   ])('allows its own query: $collection.$command', (check) => {
     const fields = fieldNames(check.filter);
     const text = formatProblems([{ ...check, fields, suggestion: null, places: [] }], () => '');
@@ -41,6 +44,16 @@ describe('allows only this query', () => {
   test('without a list, nothing is allowed', () => {
     expect(allowedQueries([])(query('users', 'find', { email: 'a' }))).toBe(false);
   });
+});
+
+test('quotes inside of a field name do not make it two fields', () => {
+  const strange = query('users', 'find', { "a': ?, 'b": 1 });
+  const [, , line = ''] = formatProblems(
+    [{ ...strange, fields: fieldNames(strange.filter), suggestion: null, places: [] }],
+    () => '',
+  ).split('\n');
+
+  expect(allowedQueries([line])(query('users', 'find', { a: 1, b: 1 }))).toBe(false);
 });
 
 test('the order of the fields, the quotes and the spaces do not matter', () => {

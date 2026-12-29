@@ -97,6 +97,15 @@ describe('fieldNames', () => {
     expect(fieldNames({ status: 'open', age: { $gt: 18 } })).toEqual(['status', 'age']);
   });
 
+  test('reads a Map like an object', () => {
+    const range = new Map([['$gt', 18]]);
+    const filter = { $and: [new Map<string, unknown>([['age', range]]), { status: 'open' }] };
+
+    expect(fieldNames(new Map([['email', 'a']]))).toEqual(['email']);
+    expect(fieldNames(filter)).toEqual(['age', 'status']);
+    expect(suggestIndex(filter)).toEqual({ status: 1, age: 1 });
+  });
+
   test('does not fail for a filter that MongoDB refuses', () => {
     expect(fieldNames({ $or: { email: 'a' } })).toEqual(['$or']);
     expect(fieldNames({ $and: 'a' })).toEqual(['$and']);

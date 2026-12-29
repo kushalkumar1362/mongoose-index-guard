@@ -40,6 +40,22 @@ sameFilterSchema.pre('aggregate', async function () {
   await this.model().collection.findOne({ email: 'x' });
 });
 
+// Exactly the same command as the one around it.
+const twinSchema = new Schema({ email: String });
+twinSchema.pre('findOne', async function () {
+  await this.model.collection.findOne({ email: 'x' });
+});
+twinSchema.post('findOne', async function () {
+  await this.model.collection.findOne({ email: 'x' });
+});
+twinSchema.pre('aggregate', async function () {
+  const same = [{ $match: { email: 'x' } }];
+  await this.model().collection.aggregate(same).toArray();
+});
+twinSchema.pre('bulkWrite', async function () {
+  await this.collection.updateOne({ email: 'x' }, { $set: { email: 'x' } });
+});
+
 const nativeBulkSchema = new Schema({ email: String, age: Number });
 nativeBulkSchema.pre('bulkWrite', async function () {
   await this.collection.updateMany({ age: 1 }, { $set: { age: 2 } });
@@ -82,6 +98,7 @@ function models() {
     Variable: connection.model('Variable', variableSchema),
     SameFilter: connection.model('SameFilter', sameFilterSchema),
     NativeBulk: connection.model('NativeBulk', nativeBulkSchema),
+    Twin: connection.model('Twin', twinSchema),
     Plugin: connection.model('Plugin', pluginSchema),
   };
 }
@@ -198,19 +215,18 @@ describe('shows the line that made the query', () => {
   test('bulkWrite with all kinds of operations', async () => {
     const filter = { email: 'x' };
     const update = { age: 2 };
+    const items = [
+      { insertOne: { document: { email: 'b' } } },
+      { updateMany: { filter, update } },
+      { replaceOne: { filter, replacement: { email: 'x', ...update } } },
+      { deleteOne: { filter } },
+      { deleteMany: { filter: { age: 9 } } },
+    ];
     const places = await placesOf(async () => {
-      await models().User.bulkWrite([
-        { insertOne: { document: { email: 'b' } } },
-        { updateMany: { filter, update } },
-        { replaceOne: { filter, replacement: { email: 'x', ...update } } },
-        { deleteOne: { filter } },
-        { deleteMany: { filter: { age: 9 } } },
-      ]);
+      await models().User.bulkWrite(items); // @bulkAll
     });
 
-    expect(places).toHaveLength(4);
-    expect(new Set(places).size).toBe(1);
-    expect(places[0]).toMatch(/^test\/trace\.test\.ts:\d+$/);
+    expect(places).toEqual(Array(4).fill(mark('bulkAll')));
   });
 
   test('bulkWrite, once for each item', async () => {
@@ -271,6 +287,15 @@ describe('shows the line that made the query', () => {
   });
 });
 
+test('works when nobody may change the stack trace limit', async () => {
+  Object.defineProperty(Error, 'stackTraceLimit', { writable: false });
+  try {
+    await expect(models().User.findOne({ email: 'a' })).resolves.toMatchObject({ email: 'a' });
+  } finally {
+    Object.defineProperty(Error, 'stackTraceLimit', { writable: true });
+  }
+});
+
 describe('shows no line when it is not certain', () => {
   test('a cursor', async () => {
     const places = await placesOf(async () => {
@@ -302,6 +327,25 @@ describe('shows no line when it is not certain', () => {
     });
 
     expect(places).toEqual([undefined, mark('sameFilter'), undefined, mark('sameFilterAggregate')]);
+  });
+
+  test('a call to the driver in a hook that is exactly the same', async () => {
+    const { Twin } = models();
+    const updateOne = { filter: { email: 'x' }, update: { email: 'x' } };
+
+    const find = await placesOf(async () => {
+      await Twin.findOne({ email: 'x' }); // @twin
+    });
+    const aggregate = await placesOf(async () => {
+      await Twin.aggregate([{ $match: { email: 'x' } }]); // @twinAggregate
+    });
+    const bulk = await placesOf(async () => {
+      await Twin.bulkWrite([{ updateOne }]); // @twinBulk
+    });
+
+    expect(find).toEqual([undefined, mark('twin'), undefined]);
+    expect(aggregate).toEqual([undefined, mark('twinAggregate')]);
+    expect(bulk).toEqual([undefined, mark('twinBulk')]);
   });
 
   test('a call to the driver in a bulkWrite hook', async () => {

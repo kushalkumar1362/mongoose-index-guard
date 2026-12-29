@@ -269,7 +269,7 @@ For a query that `populate` makes, you see the line of the query around it.
 - A partial index is used only when the query repeats its condition. The query is reported correctly, but the message
   does not tell you that a similar index exists.
 - If your own tests listen to `commandStarted`, they also see our `explain` commands.
-- To find the line, the guard wraps the query methods of Mongoose while it runs, and puts them back at the end.
+- To find the line, the guard wraps some methods of Mongoose while it runs, and puts them back at the end.
 - If you use a custom Jest transform without source maps, the line can be wrong. The lines in your normal errors are wrong
   then too.
 - `allow` only knows the names in the message. So it cannot tell `{ $or: [{ a: 1 }, { b: 1 }] }` from `{ a: 1, b: 1 }`, and

@@ -1,3 +1,5 @@
+import { entriesOf, toObject } from './fields.js';
+
 type Fields = Record<string, unknown>;
 
 export interface CommandEvent {
@@ -10,7 +12,8 @@ export interface Check {
   database: string;
   collection: string;
   command: string;
-  filter: Fields;
+  /** An object or a Map. Read it with entriesOf(). */
+  filter: object;
   sort: unknown;
   explainable: Fields;
 }
@@ -27,7 +30,7 @@ const SESSION_FIELDS = new Set([
 ]);
 
 interface Query {
-  filter: Fields;
+  filter: object;
   sort?: unknown;
   command: Fields;
 }
@@ -42,7 +45,7 @@ export function toChecks(event: CommandEvent): Check[] {
   return (
     queriesIn(commandName, command)
       // Without a filter, reading everything is what the user asked for.
-      .filter((query) => Object.keys(query.filter).length > 0)
+      .filter((query) => entriesOf(query.filter).length > 0)
       .map((query) => ({
         database: databaseName,
         collection,
@@ -58,29 +61,29 @@ export function toChecks(event: CommandEvent): Check[] {
 function queriesIn(commandName: string, command: Fields): Query[] {
   switch (commandName) {
     case 'find':
-      return [{ filter: (command.filter ?? {}) as Fields, sort: command.sort, command }];
+      return [{ filter: command.filter ?? {}, sort: command.sort, command }];
 
     case 'count':
     case 'distinct':
     case 'findAndModify':
-      return [{ filter: (command.query ?? {}) as Fields, sort: command.sort, command }];
+      return [{ filter: command.query ?? {}, sort: command.sort, command }];
 
     // MongoDB explains only one update or delete at a time, so split them.
     case 'update':
-      return (command.updates as { q: Fields }[]).map((item) => ({
-        filter: item.q,
+      return (command.updates as unknown[]).map((item) => ({
+        filter: toObject(item).q ?? {},
         command: { ...command, updates: [item] },
       }));
 
     case 'delete':
-      return (command.deletes as { q: Fields }[]).map((item) => ({
-        filter: item.q,
+      return (command.deletes as unknown[]).map((item) => ({
+        filter: toObject(item).q ?? {},
         command: { ...command, deletes: [item] },
       }));
 
     case 'aggregate': {
-      const [first, second] = command.pipeline as Fields[];
-      return [{ filter: (first?.$match ?? {}) as Fields, sort: second?.$sort, command }];
+      const [first, second] = (command.pipeline as unknown[]).slice(0, 2).map(toObject);
+      return [{ filter: first?.$match ?? {}, sort: second?.$sort, command }];
     }
 
     default:

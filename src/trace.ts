@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Mongoose } from 'mongoose';
 import type { Check } from './command.js';
+import { toObject } from './fields.js';
 import { findPlace, madeByMongoose } from './place.js';
 import { fieldNames } from './suggest.js';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 type Wrapper = (this: never, ...args: never[]) => unknown;
-type Fields = Record<string, unknown>;
 type HasCollection = { collection: { collectionName: string } };
 
 // The methods of a query, and the command that MongoDB gets from them.
@@ -38,13 +38,21 @@ interface Note {
   outer: Note | undefined;
 }
 
-const notes = new WeakMap<object, Note>();
+interface State {
+  notes: WeakMap<object, Note>;
+  /** Follows a query through every await, until the driver sends its command. */
+  running: AsyncLocalStorage<Note | undefined>;
+  /** Every copy of Mongoose made with new Mongoose() has the same Query class. */
+  tracing: WeakMap<object, { guards: number; restore: () => void }>;
+}
 
-// Follows a query through every await, until the driver sends its command.
-const running = new AsyncLocalStorage<Note | undefined>();
-
-// Every copy of Mongoose made with new Mongoose() has the same Query class.
-const tracing = new WeakMap<object, { guards: number; restore: () => void }>();
+// With import and require, this file can run twice in one process. Both must share one state.
+const STATE = Symbol.for('mongoose-index-guard.trace.1');
+const { notes, running, tracing } = ((globalThis as { [STATE]?: State })[STATE] ??= {
+  notes: new WeakMap(),
+  running: new AsyncLocalStorage(),
+  tracing: new WeakMap(),
+});
 
 /** Starts to note where queries are made. Returns a function that stops it. */
 export function traceQueries(mongoose: Mongoose): () => void {
@@ -81,7 +89,10 @@ export function placeOf(check: Check): () => string | undefined {
   };
 }
 
-function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
+function wrapMethods({ Query, Aggregate, Model, Schema }: Mongoose): () => void {
+  // Mongoose runs all hooks with this object. If a later version has none, there is nothing to wrap.
+  const hooks = (new Schema() as unknown as { s?: { hooks?: object } }).s?.hooks ?? {};
+
   const undo = [
     ...Object.keys(COMMANDS).map((name) =>
       replace(Query.prototype, name, (original) => {
@@ -103,8 +114,8 @@ function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
         if (!notes.has(this)) {
           const [model] = args as [HasCollection];
           const matches = (check: Check) => {
-            const [first] = this.pipeline() as { $match?: Fields }[];
-            return isCommandOf(check, model, 'aggregate', first?.$match);
+            const { $match } = toObject(this.pipeline()[0]);
+            return isCommandOf(check, model, 'aggregate', $match);
           };
           notes.set(this, takeNote('aggregate', noted, matches));
         }
@@ -115,7 +126,7 @@ function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
     // There is no query object here, so note and run in one step.
     replace(Model, 'bulkWrite', (original) => {
       return function noted(this: typeof Model, ...args) {
-        const [items] = args as [Record<string, { filter?: Fields }>[]];
+        const [items] = args as [Record<string, { filter?: unknown }>[]];
         const matches = (check: Check) =>
           items
             .flatMap((item) => Object.entries(item))
@@ -123,6 +134,17 @@ function wrapMethods({ Query, Aggregate, Model }: Mongoose): () => void {
         return running.run(takeNote('bulkWrite', noted, matches), () => original.apply(this, args));
       } as Method;
     }),
+
+    // A hook can send exactly the same command as our query. So no command of a hook is ours.
+    ...['execPre', 'execPost'].map((name) =>
+      replace(Object.getPrototypeOf(hooks) as object, name, (original) => {
+        return function (this: unknown, ...args) {
+          const note = running.getStore();
+          const inHook = note && { ...note, matches: () => false };
+          return running.run(inHook, () => original.apply(this, args));
+        };
+      }),
+    ),
 
     ...[Query.prototype, Aggregate.prototype].map((prototype) =>
       replace(prototype, 'exec', (original) => {
@@ -152,21 +174,26 @@ function replace(target: object, name: string, wrap: (original: Method) => Metho
 // The text of a stack is expensive. Node writes it only when somebody reads error.stack.
 function takeNote(method: string, wrapper: Wrapper, matches: Note['matches']): Note {
   const limit = Error.stackTraceLimit;
-  Error.stackTraceLimit = 0;
+  setStackLines(0);
   const error = new Error();
-  Error.stackTraceLimit = STACK_LINES;
+  setStackLines(STACK_LINES);
   Error.captureStackTrace(error, wrapper); // starts below our own function
-  Error.stackTraceLimit = limit;
+  setStackLines(limit);
 
   return { method, error, matches, outer: running.getStore() };
 }
 
-// A hook can send its own command while our query runs. It must not get the line of our query.
+// Some projects make Error read-only. Then "=" throws, but Reflect.set() only returns false.
+function setStackLines(lines: number): void {
+  Reflect.set(Error, 'stackTraceLimit', lines);
+}
+
+// Other code can send its own command while our query runs. It must not get the line of our query.
 function isCommandOf(
   check: Check,
   model: HasCollection,
   command: string | undefined,
-  filter: Fields = {},
+  filter: unknown,
 ): boolean {
   return (
     check.collection === model.collection.collectionName &&

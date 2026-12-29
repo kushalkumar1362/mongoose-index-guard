@@ -36,6 +36,15 @@ test('works with Windows line endings', () => {
   expect(releaseNotes('v0.3.0', '0.3.0', windows).replaceAll('\r\n', '\n')).toBe(notes);
 });
 
+test('a prerelease is another version', () => {
+  const prerelease = changelog.replace('## 0.3.0 ', '## 0.3.0-rc.1 ');
+
+  expect(() => releaseNotes('v0.3.0', '0.3.0', prerelease)).toThrow(
+    'CHANGELOG.md starts with 0.3.0-rc.1, not 0.3.0.',
+  );
+  expect(releaseNotes('v0.3.0-rc.1', '0.3.0-rc.1', prerelease)).toBe(notes);
+});
+
 test('the tag must match package.json', () => {
   expect(() => releaseNotes('v0.3.1', '0.3.0', changelog)).toThrow(
     'Tag v0.3.1 does not match version 0.3.0 in package.json.',

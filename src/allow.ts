@@ -3,7 +3,10 @@ import { fieldNames } from './suggest.js';
 
 // "tokens.find({ email: ? })": the collection can have dots, so the command must be one that we check.
 const ENTRY =
-  /^\s*(.+)\.(find|count|distinct|aggregate|update|delete|findAndModify)\(\{(.*)\}\)\s*$/;
+  /^\s*(.+?)\.(find|count|distinct|aggregate|update|delete|findAndModify)\(\{(.*)\}\)\s*$/;
+
+// email: ?, or 'address.city': ?, and a backslash can be before a quote inside of the name.
+const FIELD = /^(?:([^\s'":,]+)|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s*:\s*\?\s*(?:,\s*|$)/;
 
 /** Reads the allow list. Throws when an entry is not a line from our message. */
 export function allowedQueries(entries: string[]): (check: Check) => boolean {
@@ -26,12 +29,14 @@ function readEntry(entry: string): string | undefined {
   const [, collection, command, inside] = ENTRY.exec(entry) ?? [];
   if (!collection || !command || inside === undefined) return undefined;
 
-  // " email: ?, 'address.city': ? " gives [" email", " 'address.city'", " "]
-  const parts = inside.split(/:\s*\?\s*(?:,|$)/);
-  const rest = parts.pop();
-  if (rest?.trim()) return undefined; // something is left that is not "name: ?"
-
-  const fields = parts.map((part) => part.trim().replace(/^(['"])(.*)\1$/, '$2'));
+  const fields: string[] = [];
+  let rest = inside.trim();
+  while (rest) {
+    const [text, plain, single, double] = FIELD.exec(rest) ?? [];
+    if (!text) return undefined; // something that is not "name: ?"
+    fields.push(plain ?? (single ?? double ?? '').replace(/\\(.)/g, '$1'));
+    rest = rest.slice(text.length);
+  }
   return keyOf(collection, command, fields);
 }
 

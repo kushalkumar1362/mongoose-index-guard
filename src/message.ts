@@ -65,7 +65,7 @@ function queryText(query: Problem | Unchecked): string {
   return [text, ...query.places.map((place) => `  at ${place}`)].join('\n');
 }
 
-// 'address.city' needs quotes in JavaScript, email does not.
+// 'address.city' needs quotes in JavaScript, email does not. A quote inside of a name gets a backslash.
 function quoted(field: string): string {
-  return /^[\w$]+$/.test(field) ? field : `'${field}'`;
+  return /^[\w$]+$/.test(field) ? field : `'${field.replace(/[\\']/g, '\\$&')}'`;
 }

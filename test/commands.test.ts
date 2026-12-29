@@ -137,3 +137,11 @@ test('leaves ignored collections alone', async () => {
 
   expect(await problems()).toMatchObject([{ collection: 'users' }]);
 });
+
+test('reports a driver call with a Map as the filter', async () => {
+  await connection.db?.command({ find: 'users', filter: new Map([['email', 'a']]) });
+
+  await expect(problems()).resolves.toMatchObject([
+    { command: 'find', fields: ['email'], suggestion: { email: 1 } },
+  ]);
+});

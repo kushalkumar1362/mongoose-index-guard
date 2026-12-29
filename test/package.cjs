@@ -18,6 +18,32 @@ async function checkExports() {
   assert.equal(typeof (await import('mongoose-index-guard/jest')).guardAllTests, 'function');
 }
 
+// A CommonJS setup file and an ES module test can load the package twice, in one process.
+async function checkBothFormats(uri) {
+  const mongoose = require(process.env.MONGOOSE === '8' ? 'mongoose8' : 'mongoose');
+  const required = require('mongoose-index-guard');
+  const imported = await import('mongoose-index-guard');
+  const connection = await mongoose.createConnection(uri, { monitorCommands: true }).asPromise();
+  const User = connection.model('User', new mongoose.Schema({ email: String }));
+  await User.create({ email: 'a' });
+  const { exec, findOne } = mongoose.Query.prototype;
+
+  for (const firstToStop of [0, 1]) {
+    const guards = [imported.indexGuard(connection), required.indexGuard(connection)];
+    await User.findOne({ email: 'a' });
+    for (const guard of guards) {
+      const error = await guard.check().catch((reason) => reason);
+      assert.match(error.problems[0].places[0], /^test\/package\.cjs:\d+$/);
+    }
+
+    await guards[firstToStop].stop();
+    await guards[1 - firstToStop].stop();
+    assert.equal(mongoose.Query.prototype.exec, exec, 'exec should be the original again');
+    assert.equal(mongoose.Query.prototype.findOne, findOne, 'findOne should be the original again');
+  }
+  await connection.close();
+}
+
 function run(file, args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [file, ...args], {
@@ -60,6 +86,9 @@ async function main() {
   const runners = path.join(__dirname, 'runners');
 
   try {
+    await checkBothFormats(server.getUri('formats'));
+    console.log('The two formats work together.');
+
     const results = await Promise.allSettled([
       checkRunner(
         'Vitest',

@@ -11,13 +11,14 @@ export function releaseNotes(tag: string, version: string, changelog: string): s
     throw new Error(`Tag ${tag} does not match version ${version} in package.json.`);
   }
 
-  const parts = changelog.split(/^## /m);
-  const newestVersion = parts[1]?.split('-').at(0)?.trim();
+  // "0.3.0 - 2026-12-28" is the heading of the newest version. "0.3.0-rc.1" is another version than "0.3.0".
+  const [, newest = ''] = changelog.split(/^## /m);
+  const [heading = '', ...lines] = newest.split(/\r?\n/);
+  const [newestVersion] = heading.split(' - ');
   if (newestVersion !== version) {
     throw new Error(`CHANGELOG.md starts with ${newestVersion}, not ${version}.`);
   }
 
-  const [heading = '', ...lines] = (parts[1] ?? '').split(/\r?\n/);
   if (!/ - \d{4}-\d{2}-\d{2}$/.test(heading)) {
     throw new Error(`CHANGELOG.md has no date for ${version}.`);
   }
