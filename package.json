@@ -1,6 +1,6 @@
 {
   "name": "mongoose-index-guard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Fails your tests when a MongoDB query has no index to use, and tells you which index to add.",
   "keywords": [
     "mongoose",
