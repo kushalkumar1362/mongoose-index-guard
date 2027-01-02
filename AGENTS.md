@@ -56,6 +56,9 @@ too. The other files are plain functions, and their tests need none.
 - No advice is better than wrong advice: return `null` when an index suggestion is not certain.
 - No line is better than a wrong line: show no place when it is not certain.
 - Build only what the current release lists. Put new ideas under "Future goals" in the design.
+- Change only what the task needs. Do not tidy or reformat the code next to it. If you find dead code, report it and do not
+  delete it.
+- Before you write a helper, check if `src` or Node.js already has one.
 - Use simple English in the docs and messages, and Conventional Commits.
 - The maintainer commits, pushes and releases. Prepare the change and suggest a commit message. A pushed version tag starts
   the release, see "How to release" in the design.
