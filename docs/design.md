@@ -170,8 +170,9 @@ What this taught us:
 
 1. **`bulkWrite` cannot be explained as one command:** "explained write batches must be of size 1". Split
    `updates` and `deletes`, and explain each item alone.
-2. **`$lookup` hides its problem.** There is no `COLLSCAN`. The plan has `EQ_LOOKUP` with
-   `strategy: "HashJoin"`, which means the other collection is read in full. This is for 0.4.0.
+2. **`$lookup` hides its problem** in MongoDB 8. There is no `COLLSCAN`. The plan has `EQ_LOOKUP` with
+   `strategy: "HashJoin"`, which means the other collection is read in full. MongoDB 9.0 is different, see
+   "How a `$lookup` looks in the plan" below.
 3. **Cleanup can hide a problem.** After the collection is dropped, the plan is only `EOF`. That is why the
    explain starts at once and `check()` must run before cleanup.
 4. **Our own `explain` also causes an event**, named `explain`. The list of allowed commands skips it.
@@ -257,6 +258,37 @@ On 27 to 29 December 2026 in the same LibreChat tests, with our setup file and c
   of them, only its 6 tests failed.
 - After the fixes of the second review, all files ran again. The numbers are the same: 998 reported queries, 566 with a line.
 
+### How a `$lookup` looks in the plan
+
+Tried on 2 January 2027 with MongoDB 8.0.40, 8.2.1 and 9.0.9. Mongoose 8.24.15 and 9.13.6 gave the same results. The truth is
+`collectionScans` in `executionStats`, which runs the query.
+
+- **A bug in 0.3.0 with MongoDB 9.0.** There, `EQ_LOOKUP` has two `inputStages`: first our collection, then the other one. A bad
+  `$lookup` has a `COLLSCAN` in the second. The guard reports it for the wrong collection, suggests an index that is already
+  there, and `ignore` with the other collection does not help. With `autoIndex: false` the setup file also reports a good
+  `$lookup`, because it builds only the indexes of our collection.
+- `HashJoin` and `NestedLoopJoin` read the whole collection. `IndexedLoopJoin` uses an index. `NonExistentForeignCollection` says
+  nothing. An empty collection, and one with 20 documents, give the same answer. With 10,500 documents `HashJoin` becomes
+  `NestedLoopJoin`, which reads the whole collection again for each document.
+- **Often there is no strategy.** With `$unwind` after the `$lookup`, with its own pipeline, or after `$addFields`, the plan only
+  repeats the `$lookup`. A good one and a bad one look the same.
+- So we do not read the strategy. We always ask for the plan of the query that the `$lookup` makes: a search in the other
+  collection, with the made-up value `1`. Four things gave false alarms, and each has an answer:
+  - MongoDB moves a later `$match` into the `$lookup`. So take the `$lookup` from the plan, not from the command.
+  - A partial index with a condition on the joined field depends on the value. So say nothing.
+  - MongoDB 9.0 prints an own `$sort` in a form that it cannot read back (`Location17312`). Asking with the user's own `$lookup`
+    instead gave a false alarm. So say nothing.
+  - With `let`, one made-up value does not fit every query. So say nothing.
+- With these rules: 15 kinds of indexes, 28 forms of `$lookup`, 6 kinds of values and 3 settings of MongoDB's engine gave no false
+  alarm on any version (2,445 `$lookup`s for each setting). With ordinary indexes, without `let` and with the normal
+  engine setting, no bad one was missed in MongoDB 8. In 9.0, only the ones with an own `$sort` and `$limit`, or an own `$sort` and a later `$match`, were missed.
+- A sparse, wildcard or collated index on the joined field can also hide a bad `$lookup`: our question can use the index, and the
+  real `$lookup` sometimes cannot.
+- An aggregate that does not start with `$match` can be explained like any other.
+- Not tried in detail: `$graphLookup`, and a `$lookup` inside of `$facet`, `$unionWith` or another `$lookup`.
+- `toBSON()` runs twice with a guard: once for our copy, and once when the driver sends the query. If it gives another value each
+  time, MongoDB gets the second value. The driver tells us about the command before it writes it, so we cannot avoid this.
+
 ## 5. What can go wrong
 
 | Case                                  | What we do                                                                    |
@@ -298,6 +330,8 @@ On 27 to 29 December 2026 in the same LibreChat tests, with our setup file and c
 | Not a comment above the query            | It needs the line, and puts words for a test tool into the application        |
 | Not a file that a command writes         | Test files run at the same time and would all write to it. Maybe later        |
 | Release from GitHub Actions              | No npm token is stored, and npm shows which commit the package comes from     |
+| A `$lookup` has its own name            | `users.$lookup({ email: ? })` names the collection that is read, and `allow` takes it |
+| No strategy, always ask                  | The plan often has none. One question works for every `$lookup` and version    |
 | Build and publish in different jobs      | Code from other packages never runs with the right to publish                 |
 | TypeScript 6.0, not 7.1                  | `typescript-eslint` 8.77 supports only versions below 6.1                     |
 
@@ -371,15 +405,37 @@ In this order:
 - Allow one known query, not only a whole collection. A project with many old problems can then start to use the guard
   and fix them one by one.
 
-### 0.4.0: fewer blind spots, better advice
+### 0.3.1: the right collection with MongoDB 9.0
 
-- Find `$lookup` that reads a whole collection.
-- No index suggestion for a query with a `hint`. The hint can be the reason that MongoDB does not use an index.
-- No index suggestion for a regular expression inside of `$in`.
-- The copy of a command: keep a small `Long` as a `Long`, and call `toBSON()` only once.
-- Strange names: a space before a collection name, a new line in a field name, and a field called `__proto__`.
-- Do not look for plan steps inside of `transformBy`. A projection with the text `COLLSCAN` gives a false alarm.
-- Fixes from what users report.
+- A `$lookup` in MongoDB 9.0 gives no report for the wrong collection any more. It is still not found, as in MongoDB 8.
+
+### 0.4.0: no wrong advice, fewer blind spots
+
+In this order:
+
+- No false alarm from the user's own text in a plan: `transformBy`, and every step of an aggregate after the first.
+- No index suggestion when something else decides which index is used: a `hint`, a `collation`, or `sort({ $natural: 1 })`. The same
+  for a regular expression inside of `$in`.
+- The copy of a command keeps the type of every number: `Long`, `Double` and `Int32`.
+- Strange names: a space before a collection name, a new line in a field name, a field called `__proto__`, `2fa` or `2024`.
+- Find a `$lookup` that reads a whole collection, also in an aggregate that does not start with `$match`. The message:
+
+  ```
+  users.$lookup({ email: ? })
+  in orders.aggregate({ status: ? })
+  at src/report.ts:12
+  Add this index: userSchema.index({ email: 1 })
+  ```
+
+  `allow` takes the first line. An `allow` line for the aggregate leaves the whole aggregate alone, as before. `ignore` works with
+  both collections.
+- Easier to trust and to help with: badges, a form for bug reports, and a short `CONTRIBUTING.md`.
+
+Known limits that stay: `let`, `$graphLookup`, a `$lookup` inside of `$facet`, `$unionWith` or another `$lookup`, and a
+`toBSON()` that gives another value each time.
+
+### 0.5.0: better advice
+
 - Say when a partial index exists but the query does not repeat its condition.
 - Warn when a sort has no index and happens in memory.
 - Say when an existing index could be extended, instead of adding one more.
